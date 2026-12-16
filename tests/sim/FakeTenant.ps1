@@ -214,15 +214,26 @@ function global:Get-PnPFolderItem { [CmdletBinding()] param([string]$FolderSiteR
         if ($Recursive -or $d -eq $depth + 1) { New-FolderObject $k }
     }
 }
-function global:Set-PnPFolderPermission { [CmdletBinding()] param($List, $Identity, $Group, $User, $AddRole, [switch]$ClearExisting, [switch]$InheritPermissions)
+function global:Set-PnPFolderPermission { [CmdletBinding()] param($List, $Identity, $Group, $User, $AddRole, $RemoveRole, [switch]$ClearExisting, [switch]$InheritPermissions)
     $rel = ConvertTo-LibRel $Identity
     if (-not $global:T.Folders.Contains($rel)) { throw "File Not Found: $Identity" }
     $it = $global:T.Folders[$rel].Item
     if ($InheritPermissions) { $it.Unique = $false; $it.RA = New-RA; Add-Op "folder inherit $rel"; return }
+    if ($RemoveRole) {
+        if (-not $it.Unique) { throw "FAKE: RemoveRole on a folder that inherits ($rel)" }
+        $login = (& { if ($Group) { $Group.LoginName } else { (Resolve-LoginForPrincipal $User).Login } }).ToLower()
+        if ($it.RA.Contains($login)) {
+            $null = $it.RA[$login].Roles.Remove($RemoveRole)
+            if ($it.RA[$login].Roles.Count -eq 0) { $it.RA.Remove($login) }
+        }
+        Add-Op "folder ra- $rel $login=$RemoveRole"
+        if (-not $AddRole) { return }
+    }
     if ($AddRole -notin $global:T.RoleDefs) { throw "role $AddRole missing" }
     if (-not $it.Unique -or $ClearExisting) {
         $parentRel = if ($rel.Contains('/')) { $rel.Substring(0, $rel.LastIndexOf('/')) } else { '' }
         $it.RA = if ($ClearExisting) { New-RA } else { Copy-RA (Get-EffectiveRA $parentRel) }
+        Add-Op "folder $(if ($ClearExisting) { 'clear' } else { 'break' }) $rel"
         $it.Unique = $true
         if ($ClearExisting -and $global:T.AddCurrentUserOnBreak) { Add-RARole $it.RA "i:0#.f|membership|$($global:T.Me)" $global:T.Me 'Full Control' }
     }

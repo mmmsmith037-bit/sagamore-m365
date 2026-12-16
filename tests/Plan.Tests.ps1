@@ -158,6 +158,18 @@ Describe 'Names' {
 
 Describe 'Security hardening (AmShot review)' {
     BeforeAll { $script:Scripts = Join-Path $PSScriptRoot '..' 'scripts' }
+    It 'builds an app-registration note naming the purpose, the business owner, the client ID and when to remove it' {
+        $n = Get-SagamoreAppNotes -Config (New-TestConfig) -ClientId 'abc-123' -Date ([datetime]'2026-12-17')
+        $n | Should -Match 'Purpose: Sagamore M365 installer'
+        $n | Should -Match 'Business owner: .*joe@sagamorealliance\.com'
+        $n | Should -Match 'Client ID: abc-123\. Registered 2026-12-17'
+        $n | Should -Match 'Remove: disable or delete this app'
+        $n.Length | Should -BeLessOrEqual 1024
+    }
+    It 'the registration script saves that note and the uninstall script names the app to remove' {
+        (Get-Content (Join-Path $Scripts 'Register-SagamoreApp.ps1') -Raw) | Should -Match 'Get-SagamoreAppNotes'
+        (Get-Content (Join-Path $Scripts 'Uninstall-Sagamore.ps1') -Raw) | Should -Match 'also remove the app registration'
+    }
     It 'the dashboard never starts PowerShell with -EncodedCommand' {
         $hits = foreach ($f in Get-ChildItem $Scripts -Filter *.ps1) {
             $tokens = $null

@@ -86,6 +86,72 @@ function Show-AccessRemovalPreview {
     }
 }
 
+function Sync-SagamoreFolderAccess {
+    <#
+        Makes one folder's permissions match $Access (site owners always keep Full Control).
+        - Folder already has its own permissions and they match: nothing is touched (no access gap, sharing links stay).
+        - Folder has its own permissions that differ: missing access and role changes are granted FIRST, then anything
+          unexpected is removed, so people who keep access never lose it mid-run.
+        - Folder still inherits (first run for this folder): permissions are replaced in one go (-ClearExisting).
+        Returns 'Unchanged', 'Updated' or 'Replaced'.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Access, [string]$What = 'Replace permissions')
+    $sitePath = "$libUrl/$Path"
+    $ownerLogin = $ownerSpGroup.LoginName.ToLower()
+    $desired = @{ $ownerLogin = 'Full Control' }
+    $who = @{ $ownerLogin = @{ Key = 'site owners'; Args = @{ Group = $ownerSpGroup } } }
+    foreach ($k in $Access.Keys) {
+        $principal = Resolve-SagamorePrincipal -Key $k -GroupIds $groupIds
+        $login = ConvertTo-SagamoreLogin $principal
+        $desired[$login] = $Access[$k]
+        $who[$login] = @{ Key = $k; Args = @{ User = $principal } }
+    }
+
+    $item = $null; $unique = $false
+    try {
+        $f = Get-PnPFolder -Url $sitePath -ErrorAction Stop
+        $item = Get-PnPProperty -ClientObject $f -Property ListItemAllFields
+        $unique = [bool](Get-PnPProperty -ClientObject $item -Property HasUniqueRoleAssignments)
+    } catch { }                                                     # not created yet (only possible under -WhatIf)
+
+    if ($item -and $unique) {
+        $actual = Get-SagamoreRoleAssignments -Securable $item
+        $diffs = Compare-SagamoreAccess -Desired $desired -Actual $actual -IgnoreLogins $ignoreLogins
+        if (@($diffs).Count -eq 0) { return 'Unchanged' }
+        foreach ($d in $diffs) {
+            if ($d.Issue -eq 'Unexpected') { continue }
+            $w = $who[$d.Login]
+            $wArgs = $w.Args
+            $has = if ($d.Issue -eq 'WrongRole') { @($actual[$d.Login].Roles) } else { @() }
+            if ($d.Expected -notin $has) {
+                if ($PSCmdlet.ShouldProcess($Path, "Grant $($w.Key) $($d.Expected)")) {
+                    Set-PnPFolderPermission -List $list -Identity $sitePath @wArgs -AddRole $d.Expected | Out-Null
+                } else { Write-SagamoreLog "  WOULD GRANT: $($w.Key) $($d.Expected) on $Path" -Level PLAN }
+            }
+            foreach ($r in @($has | Where-Object { $_ -ne $d.Expected })) {
+                if ($PSCmdlet.ShouldProcess($Path, "Remove $r from $($w.Key)")) {
+                    Set-PnPFolderPermission -List $list -Identity $sitePath @wArgs -RemoveRole $r | Out-Null
+                } else { Write-SagamoreLog "  WOULD CHANGE: $($w.Key) from $($d.Actual) to $($d.Expected) on $Path" -Level PLAN }
+            }
+        }
+        Remove-SagamoreUnexpectedAssignments -Securable $item -KeepLogins (@($desired.Keys) + $ignoreLogins) -Label $Path -WhatIf:$WhatIfPreference | Out-Null
+        return 'Updated'
+    }
+
+    if ($WhatIfPreference -and $item) { Show-AccessRemovalPreview -Path $Path -Access $Access | Out-Null }
+    if ($PSCmdlet.ShouldProcess($Path, "$What (site owners keep Full Control)")) {
+        Set-PnPFolderPermission -List $list -Identity $sitePath -Group $ownerSpGroup -AddRole 'Full Control' -ClearExisting | Out-Null
+    }
+    foreach ($k in $Access.Keys) {
+        $principal = Resolve-SagamorePrincipal -Key $k -GroupIds $groupIds
+        if ($PSCmdlet.ShouldProcess($Path, "Grant $k $($Access[$k])")) {
+            Set-PnPFolderPermission -List $list -Identity $sitePath -User $principal -AddRole $Access[$k] | Out-Null
+        }
+    }
+    return 'Replaced'
+}
+
 function Show-Plan {
     param([object[]]$Plan, [object[]]$Channels)
     Write-SagamoreSection 'Plan: folders and permissions'
@@ -297,19 +363,13 @@ try {
         }
 
         if ($p.Access) {
-            if ($WhatIfPreference) { Show-AccessRemovalPreview -Path $p.Path -Access $p.Access }
-            if ($PSCmdlet.ShouldProcess($p.Path, 'Replace permissions (site owners keep Full Control)')) {
-                Set-PnPFolderPermission -List $list -Identity $sitePath -Group $ownerSpGroup -AddRole 'Full Control' -ClearExisting
-            }
+            $result = Sync-SagamoreFolderAccess -Path $p.Path -Access $p.Access
             foreach ($k in $p.Access.Keys) {
-                $principal = Resolve-SagamorePrincipal -Key $k -GroupIds $groupIds
-                $role = $p.Access[$k]
-                if ($PSCmdlet.ShouldProcess($p.Path, "Grant $k $role")) {
-                    Set-PnPFolderPermission -List $list -Identity $sitePath -User $principal -AddRole $role
-                }
-                $report.Add([pscustomobject]@{ Folder = $p.Path; Principal = $k; Role = $role; Mode = 'Unique' })
+                $report.Add([pscustomobject]@{ Folder = $p.Path; Principal = $k; Role = $p.Access[$k]; Mode = 'Unique' })
             }
-            Write-SagamoreLog "$($p.Path): $((($p.Access.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; '))" -Level SUCCESS
+            $summary = (($p.Access.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; ')
+            if ($result -eq 'Unchanged') { Write-SagamoreLog "$($p.Path): unchanged ($summary)" -Level SKIP }
+            else { Write-SagamoreLog "$($p.Path): $summary$(if ($result -eq 'Updated') { ' (changed access only)' })" -Level SUCCESS }
         } else {
             $isUnique = $folder -and (Test-SagamoreFolderUnique -Folder $folder)
             if ($isUnique -and $PSCmdlet.ShouldProcess($p.Path, 'Reset to inherit permissions (config says inherit)')) {
@@ -335,19 +395,13 @@ try {
         if (-not $locked) { continue }
         $rel = $f.ServerRelativeUrl.Substring($rootRel.Length).TrimStart('/')
         if ($rel.ToLower() -in $planned) { continue }
-        if ($WhatIfPreference) { Show-AccessRemovalPreview -Path $rel -Access $locked }
-        if ($PSCmdlet.ShouldProcess($rel, 'Lock: replace permissions (site owners keep Full Control)')) {
-            Set-PnPFolderPermission -List $list -Identity "$libUrl/$rel" -Group $ownerSpGroup -AddRole 'Full Control' -ClearExisting
-        }
+        $result = Sync-SagamoreFolderAccess -Path $rel -Access $locked -What 'Lock: replace permissions'
         foreach ($k in $locked.Keys) {
-            $principal = Resolve-SagamorePrincipal -Key $k -GroupIds $groupIds
-            if ($PSCmdlet.ShouldProcess($rel, "Lock: grant $k $($locked[$k])")) {
-                Set-PnPFolderPermission -List $list -Identity "$libUrl/$rel" -User $principal -AddRole $locked[$k]
-            }
             $report.Add([pscustomobject]@{ Folder = $rel; Principal = $k; Role = $locked[$k]; Mode = 'Locked' })
         }
         $swept++
-        Write-SagamoreLog "Locked: $rel" -Level SUCCESS
+        if ($result -eq 'Unchanged') { Write-SagamoreLog "Locked (unchanged): $rel" -Level SKIP }
+        else { Write-SagamoreLog "Locked: $rel" -Level SUCCESS }
     }
     Write-SagamoreLog "Locked folder sweep complete ($swept extra folder(s))" -Level INFO
 

@@ -26,12 +26,16 @@ Code complete: installer, audit, client import, uninstall, dashboard, and the on
 Added 2026-11-16: desktop drop folder -> Teams channel upload (`Send-SagamoreDrop.ps1`) and OneDrive health/auto-start
 in the dashboard. Never run against a tenant yet. The first real send should be a
 test file into a test client. `Set-PnPListItemPermission -InheritPermissions` is new to this repo: Contract.Tests checks it.
-Added 2026-12-16: 123 offline tests pass (PowerShell 7.7.1, PnP.PowerShell 3.5.0, Pester 6.3; one Windows-only),
+Added 2026-12-16: 125 offline tests pass (PowerShell 7.7.1, PnP.PowerShell 3.5.0, Pester 6.3; one Windows-only),
 including `tests/Simulation.Tests.ps1`, which runs the real installer/audit/import/uninstall against a fake tenant
 (`tests/sim/`). If you change how a script talks to the tenant, update `tests/sim/FakeTenant.ps1` to match.
 2026-12-16 AmShot security review changes: Directory.Read.All dropped; -WhatIf lists every WOULD REMOVE/CHANGE;
 dashboard launches `scripts/Invoke-SagamoreRun.ps1` with -File (never -EncodedCommand); README has app lockdown,
 rehearsal and folder-protection steps. Registration needs Cloud Application Administrator, not Global Admin.
+Also 2026-12-16: managed folders are synced by diff (`Sync-SagamoreFolderAccess` in Install-Sagamore.ps1): unchanged
+folders are not written, changes grant before they remove, only first-time folders use -ClearExisting. The register
+script prints/saves an Internal notes text (`Get-SagamoreAppNotes`); uninstall names the app to delete. Neither can
+write to the app itself (no Application.ReadWrite.All, on purpose).
 Not done yet (needs Marshall / tenant access, can't be done offline):
 1. Create `config/sagamore.config.json` with real UPNs, roles and clients.
 2. `Register-SagamoreApp.ps1` (Cloud Application Administrator, AmShot), then lock the app down (README step 2).

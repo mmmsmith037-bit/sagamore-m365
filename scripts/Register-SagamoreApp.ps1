@@ -74,5 +74,19 @@ if (-not $clientId) {
 $cfg.tenant.clientId = [string]$clientId
 Save-SagamoreConfig -Config $cfg -Path $ConfigPath
 Write-Host "Client ID $clientId saved to $ConfigPath" -ForegroundColor Green
+
+# Owner and purpose note. Writing it into the app needs Application.ReadWrite.All, which this app deliberately does not
+# request, so the text is saved and shown for the admin to paste into Entra ID.
+$notes = Get-SagamoreAppNotes -Config $cfg -ClientId ([string]$clientId)
+$notesDir = Join-Path $PSScriptRoot '..' 'logs'
+New-Item -ItemType Directory -Force $notesDir | Out-Null
+$notesFile = Join-Path $notesDir 'app-registration-notes.txt'
+Set-Content -Path $notesFile -Value $notes -Encoding utf8
+try { Set-Clipboard -Value $notes; $copied = ' (also copied to the clipboard)' } catch { $copied = '' }
+Write-Host ''
+Write-Host "Paste this into Entra ID > App registrations > $ApplicationName > Branding & properties > Internal notes$copied," -ForegroundColor Yellow
+Write-Host "and add the business owner under Owners. Saved in $notesFile" -ForegroundColor Yellow
+Write-Host $notes
+Write-Host ''
 Write-Host 'Next: in Entra ID > Enterprise applications > this app, set Assignment required = Yes and assign only the installer admin(s).' -ForegroundColor Yellow
 Write-Host 'Then: ./scripts/Install-Sagamore.ps1 -WhatIf' -ForegroundColor Green

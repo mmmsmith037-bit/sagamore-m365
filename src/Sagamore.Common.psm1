@@ -446,4 +446,25 @@ function Assert-SagamoreModules {
     Import-Module PnP.PowerShell -ErrorAction Stop
 }
 
+function Get-SagamoreAppNotes {
+    <#
+        PURE. Text for the app registration's "Internal notes" field in Entra ID (Graph: application.notes, max 1024
+        characters), so whoever finds the app later knows what it is, who owns it, and when to remove it.
+        The scripts cannot write it themselves: that needs Application.ReadWrite.All, which the app deliberately
+        does not request.
+    #>
+    param([Parameter(Mandatory)][hashtable]$Config, [Parameter(Mandatory)][string]$ClientId, [datetime]$Date = (Get-Date))
+    $owners = @($Config.people | Where-Object { $_.role -eq 'Owner' } | ForEach-Object { "$($_.displayName) <$($_.upn)>" })
+    $ownerText = if ($owners.Count) { $owners -join ', ' } else { '(no Owner in config)' }
+    $text = @(
+        "Purpose: Sagamore M365 installer (sagamore-m365 scripts). Admins sign in with it to set up and maintain the $($Config.site.title) Team, SharePoint site and client folder permissions. Staff never sign in to it."
+        "Business owner: $ownerText."
+        "Client ID: $ClientId. Registered $($Date.ToString('yyyy-MM-dd'))."
+        'Access: Assignment required = Yes; only installer admins assigned; MFA required by Conditional Access.'
+        'Remove: disable or delete this app when Sagamore stops managing access with these scripts.'
+    ) -join "`n"
+    if ($text.Length -gt 1024) { $text = $text.Substring(0, 1024) }
+    return $text
+}
+
 Export-ModuleMember -Function *-Sagamore*, Get-OrDefault, ConvertTo-SagamorePath

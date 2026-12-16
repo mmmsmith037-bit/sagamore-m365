@@ -67,6 +67,10 @@ Then lock the app down (Entra admin center > Enterprise applications > Sagamore 
 - **Properties > Assignment required = Yes**, and under **Users and groups** assign only the installer admin(s)
   (and Joe if he will use the dashboard). Nobody else can then sign in to the app.
 - A **Conditional Access** policy requiring MFA for this app.
+- **App registrations > Sagamore M365 Installer > Branding & properties > Internal notes:** paste the note the script
+  printed (purpose, business owner, Client ID, when to remove it; also saved in `logs/app-registration-notes.txt`), and
+  add the business owner under **Owners**. The script cannot write this itself: that needs Application.ReadWrite.All,
+  which the app deliberately does not request.
 
 **2b. Rehearsal (recommended for the first install)**
 
@@ -190,8 +194,13 @@ The dashboard does not sync files itself.
   protection applies; delete old logs when no longer needed.
 - **The installer enforces the config.** Access granted by hand (library, managed folders, client channels) is
   removed on the next run. The Preview lists each removal first.
+- **Apply only touches folders that changed.** A managed folder whose permissions already match the config is left
+  alone (no access gap, its sharing links stay). Where access changed, new access is granted first and old access
+  removed after, so people who keep access never lose it mid-run. Only a folder getting its own permissions for the
+  first time is cleared and re-granted in one go.
 - **Uninstall** deletes the group, Team and site with all files (restorable for 30 days). It needs the exact alias
-  and confirmation. Leave it out of the copy handed to staff if it is not needed.
+  and confirmation. Leave it out of the copy handed to staff if it is not needed. It ends by naming the app
+  registration (Client ID) to delete if this was the final uninstall; the scripts cannot delete it themselves.
 - **Endpoint security:** the dashboard runs only `pwsh -File scripts/Invoke-SagamoreRun.ps1` with fixed arguments
   (no encoded commands). If EDR still flags it, allow-list that script path.
 

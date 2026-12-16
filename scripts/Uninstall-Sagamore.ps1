@@ -49,3 +49,9 @@ if ($RemoveSecurityGroups) {
         }
     }
 }
+
+# The app registration outlives the site. These scripts cannot delete it (that needs Application.ReadWrite.All, which
+# the app deliberately does not request), so say exactly which one to remove.
+Write-Host ''
+Write-Host 'If this was the final uninstall (not a test or rehearsal), also remove the app registration:' -ForegroundColor Yellow
+Write-Host "  Entra ID > App registrations > Client ID $($cfg.tenant.clientId) > Delete (or Enterprise applications > Properties > Enabled for users to sign in = No)." -ForegroundColor Yellow

@@ -94,6 +94,9 @@ $r = Step 'Full install again (idempotent)' 'Install-Sagamore.ps1' @{ LogDirecto
 Check 'exit 0' { $r.Code -eq 0 }
 Check 'no new groups/channels/members/tabs' { -not @($r.Ops | Where-Object { $_ -match '^(secgroup\+|site\+|team\+|channel\+|chanmember|m365|tab\+|roledef\+)' }).Count }
 Check 'library permissions unchanged' { ($global:T.Lib.RA | ConvertTo-Json -Depth 5) -eq $before }
+Check 'folders that already match are not touched at all (no access gap)' { -not @($r.Ops | Where-Object { $_ -match '^(folder |ra- )' }).Count }
+if (@($r.Ops | Where-Object { $_ -match '^(folder |ra- )' }).Count) { $r.Ops | Where-Object { $_ -match '^(folder |ra- )' } | Select-Object -First 5 | ForEach-Object { Write-Host "      $_" -ForegroundColor Yellow } }
+Check 'log says the folders were unchanged' { $r.Text -match 'SKIP.*Clients/Meridian-Group: unchanged' }
 $r = Step 'Audit after re-run' 'Test-SagamoreInstall.ps1' @{ LogDirectory = $logs }
 Check 'audit exit 0' { $r.Code -eq 0 }
 $r = Step 'Preview when everything already matches' 'Install-Sagamore.ps1' @{ PermissionsOnly = $true; WhatIf = $true; LogDirectory = $logs }
@@ -148,7 +151,25 @@ Check 'exit 0' { $r.Code -eq 0 }
 Check 'support1 lost Meridian folder and channel' { (RoleOf (FolderRA 'Clients/Meridian-Group') (& $u 'support1@sagamorealliance.com')) -eq $null -and -not (ChanMembers 'Meridian-Group').ContainsKey('support1@sagamorealliance.com') }
 Check 'support1 keeps Deliverables (explicit subfolder grant)' { (RoleOf (FolderRA 'Clients/Meridian-Group/Project-BrandRefresh/Deliverables') (& $u 'support1@sagamorealliance.com')) -eq 'Read' }
 Check 'jacquelin gets Hartwell folder + channel' { (RoleOf (FolderRA 'Clients/Hartwell-Inc') (& $u 'jacquelin@sagamorealliance.com')) -eq 'Read' -and (ChanMembers 'Hartwell-Inc')['jacquelin@sagamorealliance.com'] -eq 'member' }
+Check 'only the changed folders were written (Hartwell grant, Meridian entry deleted), none cleared' {
+    $touched = @($r.Ops | Where-Object { $_ -match '^folder (ra[+-]|clear|break) (\S+)' } | ForEach-Object { ($_ -split ' ')[2] } | Sort-Object -Unique)
+    ($touched -join ',') -eq 'clients/hartwell-inc' -and -not @($r.Ops | Where-Object { $_ -match '^folder clear' }).Count }
+Check 'support1 removed from Meridian by deleting just that entry' { @($r.Ops | Where-Object { $_ -match '^ra- i:0#\.f\|membership\|support1' }).Count -ge 1 }
 $r = Step 'Audit' 'Test-SagamoreInstall.ps1' @{ LogDirectory = $logs }
+Check 'audit exit 0' { $r.Code -eq 0 }
+
+# ---------------------------------------------------------------- 6b. Role change: new role granted BEFORE the old one is removed
+$cfg.clients[1].access['jacquelin@sagamorealliance.com'] = 'Edit'
+Save-Cfg
+$r = Step 'Preview a role change' 'Install-Sagamore.ps1' @{ PermissionsOnly = $true; WhatIf = $true; LogDirectory = $logs }
+Check 'Preview lists the role change and changes nothing' { $r.Code -eq 0 -and $r.Ops.Count -eq 0 -and $r.Text -match 'WOULD CHANGE: jacquelin@sagamorealliance.com from Read to Edit on Clients/Hartwell-Inc' }
+$r = Step 'Apply a role change' 'Install-Sagamore.ps1' @{ PermissionsOnly = $true; LogDirectory = $logs }
+$jac = 'i:0#.f|membership|jacquelin@sagamorealliance.com'
+$addAt = [array]::IndexOf($r.Ops, "folder ra+ clients/hartwell-inc $jac=Edit")
+$remAt = [array]::IndexOf($r.Ops, "folder ra- clients/hartwell-inc $jac=Read")
+Check 'Edit granted first, then Read removed; folder never cleared' { $addAt -ge 0 -and $remAt -gt $addAt -and -not @($r.Ops | Where-Object { $_ -match '^folder clear' }).Count }
+Check 'jacquelin ends with Edit only on Hartwell' { (RoleOf (FolderRA 'Clients/Hartwell-Inc') $jac) -eq 'Edit' }
+$r = Step 'Audit after role change' 'Test-SagamoreInstall.ps1' @{ LogDirectory = $logs }
 Check 'audit exit 0' { $r.Code -eq 0 }
 
 # ---------------------------------------------------------------- 7. New person added, PermissionsOnly only (common mistake)
@@ -239,6 +260,7 @@ $r = Step 'Uninstall -WhatIf' 'Uninstall-Sagamore.ps1' @{ ConfirmAlias = 'Sagamo
 Check 'WhatIf removes nothing' { $r.Ops.Count -eq 0 -and $global:T.M365 }
 $r = Step 'Uninstall (confirmed)' 'Uninstall-Sagamore.ps1' @{ ConfirmAlias = 'SagamoreAlliance'; RemoveSecurityGroups = $true; Confirm = $false }
 Check 'group/site/team + security groups removed' { -not $global:T.M365 -and $global:T.SecGroups.Count -eq 0 }
+Check 'reminds to remove the app registration, naming its client ID' { $r.Text -match 'also remove the app registration' -and $r.Text -match [regex]::Escape($cfg.tenant.clientId) }
 
 Write-Host ''
 Write-Host "SIMULATION: $script:pass passed, $script:fail failed" -ForegroundColor $(if ($script:fail) { 'Red' } else { 'Green' })
