@@ -61,9 +61,9 @@ New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 # The only commands the page can start. Kind groups a Preview with the Apply it unlocks.
 $Actions = [ordered]@{
     plan        = @{ Script = 'Install-Sagamore.ps1';     Args = @('-PlanOnly');                    Label = 'Plan (offline)';             Kind = $null;   Role = 'check'   }
-    preview     = @{ Script = 'Install-Sagamore.ps1';     Args = @('-PermissionsOnly', '-WhatIf'); Label = 'Preview permission changes'; Kind = 'perms'; Role = 'preview' }
+    preview     = @{ Script = 'Install-Sagamore.ps1';     Args = @('-PermissionsOnly', '-Preview'); Label = 'Preview permission changes'; Kind = 'perms'; Role = 'preview' }
     apply       = @{ Script = 'Install-Sagamore.ps1';     Args = @('-PermissionsOnly');            Label = 'Apply permission changes';   Kind = 'perms'; Role = 'apply'   }
-    previewFull = @{ Script = 'Install-Sagamore.ps1';     Args = @('-WhatIf');                     Label = 'Preview full install';       Kind = 'full';  Role = 'preview' }
+    previewFull = @{ Script = 'Install-Sagamore.ps1';     Args = @('-Preview');                    Label = 'Preview full install';       Kind = 'full';  Role = 'preview' }
     installFull = @{ Script = 'Install-Sagamore.ps1';     Args = @();                              Label = 'Full install';               Kind = 'full';  Role = 'apply'   }
     audit       = @{ Script = 'Test-SagamoreInstall.ps1'; Args = @();                              Label = 'Audit';                      Kind = $null;   Role = 'check'   }
     # Only started through POST /api/drop/send (which validates the request and writes the request file);
@@ -177,21 +177,17 @@ function Start-Run([string]$Action, [System.Collections.IDictionary]$Named = @{}
     }
     $script:RunSeq++
     $outFile = Join-Path $LogDirectory ('dashboard-{0:yyyyMMdd-HHmmss}-{1}.txt' -f (Get-Date), $Action)
-    $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $scriptPath = Join-Path $PSScriptRoot $def.Script
-    $extra = @($Named.Keys | ForEach-Object {
-        if ($_ -notmatch '^[A-Za-z]+$') { throw "Bad parameter name '$_'." }
-        "-$_ $(& $q ([string]$Named[$_]))"
-    }) -join ' '
-    $cmd = @(
-        '$PSStyle.OutputRendering = ''PlainText'''
-        '$global:LASTEXITCODE = 0'
-        "try { & $(& $q $scriptPath) -ConfigPath $(& $q $ConfigPath) $($def.Args -join ' ') $extra *>&1 | Out-String -Stream -Width 300 }"
-        'catch { Write-Output ($_ | Out-String); exit 1 }'
-        'exit $LASTEXITCODE'
-    ) -join "`n"
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    $p = Start-Process -FilePath $pwshPath -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $enc `
+    # Plain `pwsh -File <fixed launcher>` with fixed arguments: no -EncodedCommand (flagged by endpoint security tools).
+    $qp = { param($s) '"' + ([string]$s).TrimEnd('\') + '"' }   # Windows paths cannot contain '"'
+    $argList = @('-NoProfile', '-NonInteractive', '-File', (& $qp (Join-Path $PSScriptRoot 'Invoke-SagamoreRun.ps1')),
+        '-ScriptName', $def.Script, '-ConfigPath', (& $qp $ConfigPath), '-LogDirectory', (& $qp $LogDirectory)) + $def.Args
+    foreach ($k in $Named.Keys) {
+        if ($k -notin 'RequestPath', 'DropFolder') { throw "Bad parameter name '$k'." }
+        $v = [string]$Named[$k]
+        if ($v.Contains('"')) { throw "Bad value for $k." }
+        if ($v) { $argList += @("-$k", (& $qp $v)) }
+    }
+    $p = Start-Process -FilePath $pwshPath -ArgumentList ($argList -join ' ') `
         -RedirectStandardOutput $outFile -NoNewWindow -PassThru
     $null = $p.Handle   # keeps ExitCode available after the process ends
     $script:Run = @{ Id = $script:RunSeq; Action = $Action; Process = $p; OutFile = $outFile; Started = Get-Date; Done = $false; ExitCode = $null; ConfigHash = $hash }

@@ -12,7 +12,8 @@ SharePoint/Teams tenant. Read README.md first; it is the source of truth for beh
 - Never run anything that signs in to or changes the tenant (`Install-Sagamore.ps1` without `-PlanOnly`,
   `Test-SagamoreInstall.ps1`, `Register-SagamoreApp.ps1`, `Import-SagamoreClients.ps1`, `Uninstall-Sagamore.ps1`)
   unless Marshall asks for it in the conversation. `-PlanOnly` is offline and always safe.
-- `git` is not on PATH on this machine.
+- Git for Windows is installed (2026-12-16) at `C:\Program Files\Git\cmd\git.exe`. D: does not record file ownership,
+  so run git as `git -c safe.directory=D:/Sagamore/sagamore-m365 ...`.
 
 - Desktop-side code (OneDrive, drop folder) lives in `src/Sagamore.Desktop.psm1`: machine reads in `Get-*Facts` /
   `Get-*Items`, decisions in pure functions so they test on any OS. Drop destinations come from
@@ -21,13 +22,19 @@ SharePoint/Teams tenant. Read README.md first; it is the source of truth for beh
 
 ## Status (2026-11-16)
 Code complete: installer, audit, client import, uninstall, dashboard, and the one-click local runner
-(`scripts/Start-SagamoreDashboard.ps1`). 76 offline tests pass.
+(`scripts/Start-SagamoreDashboard.ps1`).
 Added 2026-11-16: desktop drop folder -> Teams channel upload (`Send-SagamoreDrop.ps1`) and OneDrive health/auto-start
-in the dashboard. Offline tests: 84 (one Windows-only). Never run against a tenant yet. The first real send should be a
+in the dashboard. Never run against a tenant yet. The first real send should be a
 test file into a test client. `Set-PnPListItemPermission -InheritPermissions` is new to this repo: Contract.Tests checks it.
+Added 2026-12-16: 123 offline tests pass (PowerShell 7.7.1, PnP.PowerShell 3.5.0, Pester 6.3; one Windows-only),
+including `tests/Simulation.Tests.ps1`, which runs the real installer/audit/import/uninstall against a fake tenant
+(`tests/sim/`). If you change how a script talks to the tenant, update `tests/sim/FakeTenant.ps1` to match.
+2026-12-16 AmShot security review changes: Directory.Read.All dropped; -WhatIf lists every WOULD REMOVE/CHANGE;
+dashboard launches `scripts/Invoke-SagamoreRun.ps1` with -File (never -EncodedCommand); README has app lockdown,
+rehearsal and folder-protection steps. Registration needs Cloud Application Administrator, not Global Admin.
 Not done yet (needs Marshall / tenant access, can't be done offline):
 1. Create `config/sagamore.config.json` with real UPNs, roles and clients.
-2. `Register-SagamoreApp.ps1` (Global Admin, possibly AmShot).
+2. `Register-SagamoreApp.ps1` (Cloud Application Administrator, AmShot), then lock the app down (README step 2).
 3. First install: `-WhatIf`, then for real, then the audit.
 4. Import Joe's existing client folders.
 5. Hand the dashboard over to Joe and train staff.

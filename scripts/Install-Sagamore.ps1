@@ -71,6 +71,21 @@ $adminUpns = @(Get-OrDefault $cfg.site 'adminUpns' @() | ForEach-Object { $_.ToL
 
 function Add-Warning([string]$Message) { $warnings.Add($Message); Write-SagamoreLog $Message -Level WARN }
 
+function Show-AccessRemovalPreview {
+    <# -WhatIf only: lists who would LOSE or CHANGE access when this folder's permissions are replaced. #>
+    param([string]$Path, $Access)
+    try { $f = Get-PnPFolder -Url "$libUrl/$Path" -ErrorAction Stop } catch { return }   # new folder: nobody loses anything
+    $item = Get-PnPProperty -ClientObject $f -Property ListItemAllFields
+    $actual = Get-SagamoreRoleAssignments -Securable $item          # inherited assignments when the folder still inherits
+    $desired = @{ $ownerSpGroup.LoginName.ToLower() = 'Full Control' }
+    foreach ($k in $Access.Keys) { $desired[(ConvertTo-SagamoreLogin (Resolve-SagamorePrincipal -Key $k -GroupIds $groupIds))] = $Access[$k] }
+    $diffs = Compare-SagamoreAccess -Desired $desired -Actual $actual -IgnoreLogins $ignoreLogins
+    foreach ($d in $diffs) {
+        if ($d.Issue -eq 'Unexpected') { Write-SagamoreLog "  WOULD REMOVE: $($actual[$d.Login].Title) ($($d.Actual)) from $Path" -Level PLAN }
+        elseif ($d.Issue -eq 'WrongRole') { Write-SagamoreLog "  WOULD CHANGE: $($actual[$d.Login].Title) from $($d.Actual) to $($d.Expected) on $Path" -Level PLAN }
+    }
+}
+
 function Show-Plan {
     param([object[]]$Plan, [object[]]$Channels)
     Write-SagamoreSection 'Plan: folders and permissions'
@@ -125,6 +140,8 @@ try {
     if ($me -notin $allOwners) {
         throw "You are signed in as $me, who is not an Owner in config and not in site.adminUpns. Add $me to site.adminUpns (so the installer keeps access to every folder) and re-run."
     }
+    # SharePoint leaves the account that breaks inheritance on the folder; installer admins have Full Control anyway.
+    $ignoreLogins = @(@($adminUpns) + @($me) | Where-Object { $_ } | ForEach-Object { ConvertTo-SagamoreLogin $_ })
 
     # --------------------------------------------------------------
     # 2. SECURITY GROUPS (needed even in PermissionsOnly to resolve ids)
@@ -253,9 +270,8 @@ try {
             Write-SagamoreLog "Library: $k -> $($cfg.libraryAccess[$k])" -Level SUCCESS
         }
     }
-    if (-not $WhatIfPreference) {
-        Remove-SagamoreUnexpectedAssignments -Securable $list -KeepLogins $keep.ToArray() -Label "library $libUrl" @wi
-    }
+    # Under -WhatIf this lists (as WOULD REMOVE) everything the real run takes away, e.g. the site's default Members group.
+    Remove-SagamoreUnexpectedAssignments -Securable $list -KeepLogins ($keep.ToArray() + $ignoreLogins) -Label "library $libUrl" @wi
 
     # --------------------------------------------------------------
     # 6. FOLDERS + FOLDER PERMISSIONS
@@ -281,6 +297,7 @@ try {
         }
 
         if ($p.Access) {
+            if ($WhatIfPreference) { Show-AccessRemovalPreview -Path $p.Path -Access $p.Access }
             if ($PSCmdlet.ShouldProcess($p.Path, 'Replace permissions (site owners keep Full Control)')) {
                 Set-PnPFolderPermission -List $list -Identity $sitePath -Group $ownerSpGroup -AddRole 'Full Control' -ClearExisting
             }
@@ -318,6 +335,7 @@ try {
         if (-not $locked) { continue }
         $rel = $f.ServerRelativeUrl.Substring($rootRel.Length).TrimStart('/')
         if ($rel.ToLower() -in $planned) { continue }
+        if ($WhatIfPreference) { Show-AccessRemovalPreview -Path $rel -Access $locked }
         if ($PSCmdlet.ShouldProcess($rel, 'Lock: replace permissions (site owners keep Full Control)')) {
             Set-PnPFolderPermission -List $list -Identity "$libUrl/$rel" -Group $ownerSpGroup -AddRole 'Full Control' -ClearExisting
         }
@@ -415,7 +433,10 @@ try {
                         $chId = $ch.Id
                         $actual = Invoke-SagamoreRetry -What "Read members of $($c.Channel)" -Attempts 4 -DelaySeconds 15 -Action { Get-SagamoreChannelMembers -TeamId $groupId -Channel $chId }
                     } catch { Add-Warning "Could not read members of $($c.Channel): $($_.Exception.Message)"; continue }
-                    foreach ($d in Compare-SagamoreChannelMembers -Desired $desired -Actual $actual -KeepIds $keepIds) {
+                    # Assign first: the function returns its rows as ONE array object, so a direct `foreach (... in Compare-...)`
+                    # would loop once over the whole array (or crash under StrictMode when it is empty).
+                    $diffs = Compare-SagamoreChannelMembers -Desired $desired -Actual $actual -KeepIds $keepIds
+                    foreach ($d in $diffs) {
                         $who = if ($upnById[$d.UserId]) { $upnById[$d.UserId] } else { $actual[$d.UserId].Name }
                         $role = if ($d.Expected -eq 'owner') { 'Owner' } else { 'Member' }
                         try {
@@ -424,19 +445,19 @@ try {
                                     if ($PSCmdlet.ShouldProcess($c.Channel, "Invite $who as $role")) {
                                         Add-PnPTeamsChannelUser -Team $groupId -Channel $ch.Id -User $who -Role $role
                                         Write-SagamoreLog "  invited $who to $($c.Channel) ($role)" -Level SUCCESS
-                                    }
+                                    } else { Write-SagamoreLog "  WOULD INVITE: $who to $($c.Channel) ($role)" -Level PLAN }
                                 }
                                 'WrongRole' {
                                     if ($PSCmdlet.ShouldProcess($c.Channel, "Change $who to $role")) {
                                         Set-PnPTeamsChannelUser -Team $groupId -Channel $ch.Id -Identity $actual[$d.UserId].Member -Role $role
                                         Write-SagamoreLog "  $who is now $role in $($c.Channel)" -Level SUCCESS
-                                    }
+                                    } else { Write-SagamoreLog "  WOULD CHANGE: $who to $role in $($c.Channel)" -Level PLAN }
                                 }
                                 'Unexpected' {
                                     if ($PSCmdlet.ShouldProcess($c.Channel, "Remove $who (not invited in config)")) {
                                         Remove-PnPTeamsChannelUser -Team $groupId -Channel $ch.Id -Identity $actual[$d.UserId].Member -Force
                                         Write-SagamoreLog "  removed $who from $($c.Channel) (not invited)" -Level SUCCESS
-                                    }
+                                    } else { Write-SagamoreLog "  WOULD REMOVE: $who from private channel $($c.Channel) (not invited in config)" -Level PLAN }
                                 }
                             }
                         } catch { Add-Warning "$($d.Issue) $who in $($c.Channel): $($_.Exception.Message)" }

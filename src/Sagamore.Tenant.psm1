@@ -191,15 +191,18 @@ function Remove-SagamoreUnexpectedAssignments {
         $roles = @($ra.RoleDefinitionBindings | ForEach-Object { $_.Name } | Where-Object { $_ -notin $script:LimitedRoles })
         if ($roles.Count -eq 0) { continue }
         $login = if ($ra.Member.PSObject.Properties['LoginName'] -and $ra.Member.LoginName) { $ra.Member.LoginName } else { $ra.Member.Title }
-        if ($login.ToLower() -notin $KeepLogins) { $toDelete += [pscustomobject]@{ Ra = $ra; Login = $login; Title = $ra.Member.Title } }
+        if ($login.ToLower() -notin $KeepLogins) { $toDelete += [pscustomobject]@{ Ra = $ra; Login = $login; Title = $ra.Member.Title; Roles = ($roles -join ', ') } }
     }
+    $deleted = 0
     foreach ($d in $toDelete) {
         if ($PSCmdlet.ShouldProcess("$Label", "Remove access for $($d.Title)")) {
-            $d.Ra.DeleteObject()
-            Write-SagamoreLog "  removed unexpected access: $($d.Title) on $Label" -Level SUCCESS
+            $d.Ra.DeleteObject(); $deleted++
+            Write-SagamoreLog "  removed unexpected access: $($d.Title) ($($d.Roles)) on $Label" -Level SUCCESS
+        } else {
+            Write-SagamoreLog "  WOULD REMOVE: $($d.Title) ($($d.Roles)) from $Label" -Level PLAN
         }
     }
-    if ($toDelete.Count) { Invoke-PnPQuery }
+    if ($deleted) { Invoke-PnPQuery }
 }
 
 function Compare-SagamoreAccess {

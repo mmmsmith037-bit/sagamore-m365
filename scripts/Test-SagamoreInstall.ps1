@@ -39,6 +39,10 @@ function Add-Row([string]$Area, [string]$Target, [string]$Status, [string]$Detai
 
 try {
     Connect-SagamoreTenant -Config $cfg -Url $siteUrl
+    $me = Get-SagamoreProp (Invoke-PnPGraphMethod -Url 'me?$select=userPrincipalName') 'userPrincipalName'
+    # SharePoint leaves the account that breaks inheritance (-ClearExisting) on the folder with Full Control. Installer
+    # admins already have Full Control everywhere through the site Owners group, so that is not drift.
+    $ignoreLogins = @(@(Get-OrDefault $cfg.site 'adminUpns' @()) + @($me) | Where-Object { $_ } | ForEach-Object { ConvertTo-SagamoreLogin $_ })
 
     Write-SagamoreSection 'Groups'
     $groupIds = @{}
@@ -46,7 +50,7 @@ try {
         $g = Find-SagamoreSecurityGroup -DisplayName $cfg.groups[$key]
         if (-not $g) { Add-Row 'Group' $cfg.groups[$key] 'FAIL' 'missing'; continue }
         $groupIds[$key] = Get-SagamoreProp $g 'id'
-        $members = Get-SagamoreGroupMemberUpns -GroupId $groupIds[$key]
+        $members = @(Get-SagamoreGroupMemberUpns -GroupId $groupIds[$key])   # @(): a one-member group must stay an array
         $wanted  = @($cfg.people | Where-Object { $_.role -eq $key } | ForEach-Object { $_.upn.ToLower() })
         $missing = @($wanted | Where-Object { $_ -notin $members })
         $extra   = @($members | Where-Object { $_ -notin $wanted })
@@ -71,7 +75,7 @@ try {
     if (-not (Get-PnPProperty -ClientObject $list -Property HasUniqueRoleAssignments)) {
         Add-Row 'Library' $libUrl 'FAIL' 'inherits site permissions -- every Team member can edit'
     } else {
-        $diff = Compare-SagamoreAccess -Desired (& $toDesired $cfg.libraryAccess) -Actual (Get-SagamoreRoleAssignments -Securable $list)
+        $diff = Compare-SagamoreAccess -Desired (& $toDesired $cfg.libraryAccess) -Actual (Get-SagamoreRoleAssignments -Securable $list) -IgnoreLogins $ignoreLogins
         if ($diff.Count) { $diff | ForEach-Object { Add-Row 'Library' $libUrl 'FAIL' "$($_.Issue) $($_.Login) expected=$($_.Expected) actual=$($_.Actual)" } }
         else { Add-Row 'Library' $libUrl 'PASS' }
     }
@@ -96,7 +100,7 @@ try {
             continue
         }
         if (-not $unique) { Add-Row 'Folder' $p.Path 'FAIL' 'inherits but config sets unique permissions'; continue }
-        $diff = Compare-SagamoreAccess -Desired (& $toDesired $p.Access) -Actual (Get-SagamoreRoleAssignments -Securable $item)
+        $diff = Compare-SagamoreAccess -Desired (& $toDesired $p.Access) -Actual (Get-SagamoreRoleAssignments -Securable $item) -IgnoreLogins $ignoreLogins
         if ($diff.Count) { $diff | ForEach-Object { Add-Row 'Folder' $p.Path 'FAIL' "$($_.Issue) $($_.Login) expected=$($_.Expected) actual=$($_.Actual)" } }
         else { Add-Row 'Folder' $p.Path 'PASS' }
     }
@@ -113,7 +117,7 @@ try {
         if ($rel.ToLower() -in $planned) { continue }
         $folder = Get-PnPFolder -Url "$libUrl/$rel"
         if (-not (Test-SagamoreFolderUnique -Folder $folder)) { Add-Row 'Locked' $rel 'FAIL' 'NOT locked -- inherits parent access'; continue }
-        $diff = Compare-SagamoreAccess -Desired (& $toDesired $locked) -Actual (Get-SagamoreRoleAssignments -Securable (Get-PnPProperty -ClientObject $folder -Property ListItemAllFields))
+        $diff = Compare-SagamoreAccess -Desired (& $toDesired $locked) -Actual (Get-SagamoreRoleAssignments -Securable (Get-PnPProperty -ClientObject $folder -Property ListItemAllFields)) -IgnoreLogins $ignoreLogins
         if ($diff.Count) { Add-Row 'Locked' $rel 'FAIL' (($diff | ForEach-Object { "$($_.Issue) $($_.Login)" }) -join '; ') }
         else { Add-Row 'Locked' $rel 'PASS' }
     }
@@ -128,7 +132,6 @@ try {
             $gid = Get-SagamoreProp $m365 'id'
             $have = @{}
             foreach ($ch in @(Get-PnPTeamsChannel -Team $gid)) { $have[$ch.DisplayName.ToLower()] = $ch }
-            $me = Get-SagamoreProp (Invoke-PnPGraphMethod -Url 'me?$select=userPrincipalName') 'userPrincipalName'
             $keepIds = @(@(Get-OrDefault $cfg.site 'adminUpns' @()) + @($me) | Where-Object { $_ } | ForEach-Object { Get-SagamoreUserId -Upn $_ } | Where-Object { $_ } | ForEach-Object { $_.ToLower() })
             foreach ($c in Get-SagamoreChannelPlan -Config $cfg -ExtraClients $extra) {
                 $ch = $have[$c.Channel.ToLower()]

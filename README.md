@@ -21,17 +21,20 @@ dashboard/index.html  ──edits──▶  config/sagamore.config.json  ──I
 
 | What | Why |
 |---|---|
-| Windows PowerShell **7.4+** (`pwsh`) | PnP.PowerShell 3.x requires it |
+| PowerShell **7.4+** (`pwsh`, not the built-in Windows PowerShell 5.1): `winget install Microsoft.PowerShell` | PnP.PowerShell 3.x requires it |
 | `Install-Module PnP.PowerShell -Scope CurrentUser` | The only module used |
-| A **Global Administrator** of the Sagamore tenant, once | To register the app and grant consent (step 2) |
+| A **Cloud Application Administrator** (or Global Administrator) of the Sagamore tenant, **once** | To register the app and grant consent to its delegated permissions (step 2). Global Admin is not required. |
 | The person running the installer must be an Owner in config or listed in `site.adminUpns` | So they never lose access to a folder they are locking down |
-| SharePoint Administrator role for the installer account | Only for setting the site's external-sharing level (warns and continues otherwise) |
+| SharePoint Administrator role for the installer account | For setting the site's external-sharing level (warns and continues otherwise) |
+| Possibly Groups Administrator for the installer account | Only if the tenant stops normal users creating security groups / changing their members |
+
+Staff never sign in to the app. They only use Teams and SharePoint as usual.
 
 ## Install day runbook
 
 ```powershell
-git clone <repo-url> sagamore-m365
-cd sagamore-m365
+# Copy the sagamore-m365 folder to the install computer (e.g. D:\sagamore-m365), then in PowerShell 7 (pwsh):
+cd D:\sagamore-m365
 ./tests/Invoke-Tests.ps1                     # offline tests: must be all green
 ```
 
@@ -57,8 +60,25 @@ The real config is git-ignored; it never gets committed.
 ```
 
 This creates the Entra ID app "Sagamore M365 Installer" with delegated permissions only. It can never do more
-than the signed-in user is allowed to do. The script saves the Client ID into the config. If the AmShot MSP
-holds Global Admin, they run this one step.
+than the signed-in user is allowed to do. The script saves the Client ID into the config. A Cloud Application
+Administrator (e.g. the AmShot MSP) runs this one step.
+
+Then lock the app down (Entra admin center > Enterprise applications > Sagamore M365 Installer):
+- **Properties > Assignment required = Yes**, and under **Users and groups** assign only the installer admin(s)
+  (and Joe if he will use the dashboard). Nobody else can then sign in to the app.
+- A **Conditional Access** policy requiring MFA for this app.
+
+**2b. Rehearsal (recommended for the first install)**
+
+Copy the config to `config/sagamore.rehearsal.json` and change `site.alias`/`site.title` (e.g. `SagamoreAlliance-Test`),
+the three `groups` names (e.g. `Sagamore-Test-Owner`), and `people` to just the installer admin and Joe (so staff get no
+Teams notifications; drop the client `access` entries for removed people). Then:
+
+```powershell
+./scripts/Install-Sagamore.ps1 -ConfigPath config/sagamore.rehearsal.json
+./scripts/Test-SagamoreInstall.ps1 -ConfigPath config/sagamore.rehearsal.json
+./scripts/Uninstall-Sagamore.ps1 -ConfigPath config/sagamore.rehearsal.json -ConfirmAlias SagamoreAlliance-Test -RemoveSecurityGroups
+```
 
 **3. Preview**
 
@@ -66,6 +86,9 @@ holds Global Admin, they run this one step.
 ./scripts/Install-Sagamore.ps1 -PlanOnly      # no sign-in: shows every folder and permission
 ./scripts/Install-Sagamore.ps1 -WhatIf        # signs in, reads the tenant, changes nothing
 ```
+
+The `-WhatIf` preview lists every access the real run would take away, as `WOULD REMOVE` / `WOULD CHANGE` lines
+(library, folders, Invoices locks and private-channel members). Read them before applying.
 
 **4. Install**
 
@@ -157,6 +180,21 @@ cannot drift apart on content. Who can see what is kept in step by Apply (channe
 and proven by Audit. OneDrive keeps this PC's copy in step with SharePoint, and the dashboard keeps OneDrive running and signed in.
 The dashboard does not sync files itself.
 
+## Security notes
+
+- **The config is the access list.** Whoever can edit `config/` (or reach the running dashboard) can change who sees
+  what on the next Apply. Restrict the folder to the installer admins on the install computer, in pwsh:
+  `icacls D:\sagamore-m365 /inheritance:r /grant:r "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)M"`.
+  Keep it out of OneDrive/shared folders. Always read the Preview before Apply; previous configs are kept in `logs/config-backups/`.
+- **Logs are sensitive.** `logs/` holds staff UPNs, permission reports, config backups and import history. Same folder
+  protection applies; delete old logs when no longer needed.
+- **The installer enforces the config.** Access granted by hand (library, managed folders, client channels) is
+  removed on the next run. The Preview lists each removal first.
+- **Uninstall** deletes the group, Team and site with all files (restorable for 30 days). It needs the exact alias
+  and confirmation. Leave it out of the copy handed to staff if it is not needed.
+- **Endpoint security:** the dashboard runs only `pwsh -File scripts/Invoke-SagamoreRun.ps1` with fixed arguments
+  (no encoded commands). If EDR still flags it, allow-list that script path.
+
 ## Permission model
 
 | Where | Owner | Member | Support |
@@ -208,6 +246,7 @@ Rules the code enforces:
 | `scripts/Install-Sagamore.ps1` | Install / re-apply. `-PlanOnly`, `-WhatIf`, `-PermissionsOnly`, `-SkipTeams` |
 | `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check |
 | `scripts/Send-SagamoreDrop.ps1` | Upload drop-folder files to a channel folder and force them to inherit. Started by the dashboard; `-PlanOnly` is offline |
+| `scripts/Invoke-SagamoreRun.ps1` | Used by the dashboard only: runs the installer, audit or drop upload with plain-text output |
 | `scripts/Test-SagamoreInstall.ps1` | Read-only audit with CSV report |
 | `scripts/Import-SagamoreClients.ps1` | Import local client folders (+ files with `-UploadFiles`) |
 | `scripts/Uninstall-Sagamore.ps1` | Remove the group, site and Team (30-day restore). Requires `-ConfirmAlias` |
@@ -235,6 +274,9 @@ Rules the code enforces:
   archiving, which destinations are allowed, request validation, and `Send-SagamoreDrop.ps1 -PlanOnly`
 - **server** (drop folder): unacknowledged, out-of-channel and path-traversal requests are refused; a valid one starts the uploader
 - **contract**: every PnP cmdlet and parameter the scripts use exists in the installed PnP.PowerShell
+- **simulation**: the real Install / Audit / Import / Uninstall scripts run end to end against an in-memory fake
+  tenant (`tests/sim/`): fresh install, re-run, drift and repair, invite/uninvite, new person, SILO BREACH,
+  wrong account, bad config, client import and uninstall
 - PSScriptAnalyzer (errors) and parse checks
 
 These tests do not replace a first run against a real tenant. Do the first install with `-WhatIf`, then for real,

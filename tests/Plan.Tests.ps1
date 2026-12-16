@@ -156,6 +156,29 @@ Describe 'Names' {
     }
 }
 
+Describe 'Security hardening (AmShot review)' {
+    BeforeAll { $script:Scripts = Join-Path $PSScriptRoot '..' 'scripts' }
+    It 'the dashboard never starts PowerShell with -EncodedCommand' {
+        $hits = foreach ($f in Get-ChildItem $Scripts -Filter *.ps1) {
+            $tokens = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$null)
+            $tokens | Where-Object { $_.Kind -ne 'Comment' -and $_.Text -match 'EncodedCommand|ToBase64String' } | ForEach-Object { "$($f.Name):$($_.Extent.StartLineNumber)" }
+        }
+        $hits | Should -BeNullOrEmpty
+    }
+    It 'the app registration does not request Directory.Read.All' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Scripts 'Register-SagamoreApp.ps1'), [ref]$null, [ref]$null)
+        $strings = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true).Value
+        $strings | Should -Not -Contain 'Directory.Read.All'
+        $strings | Should -Contain 'Group.ReadWrite.All'
+    }
+    It 'the dashboard launcher can only run the installer, the audit or the drop upload' {
+        $p = (Get-Command (Join-Path $Scripts 'Invoke-SagamoreRun.ps1')).Parameters['ScriptName']
+        ($p.Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] }).ValidValues |
+            Should -Be @('Install-Sagamore.ps1', 'Test-SagamoreInstall.ps1', 'Send-SagamoreDrop.ps1')
+    }
+}
+
 Describe 'Principals and access comparison' {
     It 'maps role keys to Entra group claims' {
         Resolve-SagamorePrincipal -Key 'Member' -GroupIds @{ Member = 'abc' } | Should -Be 'c:0t.c|tenant|abc'
@@ -183,6 +206,23 @@ Describe 'Principals and access comparison' {
         ($d | Where-Object Issue -eq 'WrongRole').UserId  | Should -Be 'jac'
         ($d | Where-Object Issue -eq 'Unexpected').UserId | Should -Be 'sup2'
         @($d).Count | Should -Be 3
+    }
+    It 'channel diffs can be looped over once assigned (several rows, and none)' {
+        $several = Compare-SagamoreChannelMembers -Desired @{ a = 'member'; b = 'member' } -Actual @{}
+        $n = 0; foreach ($d in $several) { $n++; $d.UserId | Should -BeOfType [string] }
+        $n | Should -Be 2
+        $none = Compare-SagamoreChannelMembers -Desired @{ a = 'member' } -Actual @{ a = @{ Role = 'member' } }
+        $n = 0; foreach ($d in $none) { $n++ }
+        $n | Should -Be 0
+    }
+    It 'scripts never loop directly over Compare-Sagamore* output (it is returned as one array object)' {
+        $bad = foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..' 'scripts') -Filter *.ps1) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] }, $true) |
+                Where-Object { $_.Condition.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -like 'Compare-Sagamore*' }, $true) } |
+                ForEach-Object { "$($f.Name):$($_.Extent.StartLineNumber)" }
+        }
+        $bad | Should -BeNullOrEmpty
     }
     It 'reports nothing when access matches' {
         Compare-SagamoreAccess -Desired @{ a = 'Read' } -Actual @{ a = @{ Roles = @('Read') } } | Should -BeNullOrEmpty
