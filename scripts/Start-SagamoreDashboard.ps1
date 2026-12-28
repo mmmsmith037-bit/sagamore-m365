@@ -26,8 +26,19 @@
         for upload to a Teams channel (scripts/Send-SagamoreDrop.ps1), after the user confirms that they will
         take the channel folder's permissions.
 
+    Running without a window (the desktop shortcut made by scripts/New-SagamoreShortcut.ps1 does this):
+      - -Hidden: console output goes to logs/dashboard-server-<time>.log, and start-up problems are shown in a
+        message box, because nobody can see the console.
+      - The page has a "Stop dashboard" button. The server also stops by itself when the page has been closed for
+        -IdleMinutes (default 10). It never stops while a command (Preview, Apply, Audit, Send) is still running.
+      - Only one dashboard runs per repo folder. Starting it again while it runs just reopens the page: the running
+        server's address is kept in logs/dashboard-session.json (the logs folder is admin-only, see README).
+
 .EXAMPLE
     ./scripts/Start-SagamoreDashboard.ps1
+
+.EXAMPLE
+    pwsh -WindowStyle Hidden -File scripts/Start-SagamoreDashboard.ps1 -Hidden    # what the desktop shortcut runs
 #>
 [CmdletBinding()]
 param(
@@ -39,6 +50,10 @@ param(
     # Do not start OneDrive automatically (the check is still shown).
     [switch]$NoOneDriveStart,
     [switch]$NoBrowser,
+    # Started without a console window: log to a file and show start-up problems in a message box.
+    [switch]$Hidden,
+    # Stop after the page has been closed this long. 0 = never stop on its own. (Fractions are for tests.)
+    [ValidateRange(0, 1440)][double]$IdleMinutes = 10,
     # For tests only. Normally a fresh random token is generated each start.
     [string]$Token
 )
@@ -85,6 +100,46 @@ $script:RunSeq   = 0
 $script:Previewed = @{}     # Kind -> config hash that last passed a Preview
 $script:OneDriveStartedAt = [datetime]::MinValue   # last time this server started OneDrive (restart throttle)
 $OneDriveRestartEvery = [timespan]::FromMinutes(5)
+$script:LastSeen  = Get-Date      # last authenticated request from the page (drives -IdleMinutes)
+$script:StopAsked = $false        # set by POST /api/shutdown
+$SessionFile      = Join-Path $LogDirectory 'dashboard-session.json'
+
+function Show-Notice([string]$Message, [switch]$IsError) {
+    <# Console when there is one; a message box when started hidden (nobody would see the console). #>
+    Write-Host $Message -ForegroundColor $(if ($IsError) { 'Red' } else { 'Yellow' })
+    if ($Hidden -and $IsWindows) {
+        try { $null = (New-Object -ComObject WScript.Shell).Popup($Message, 0, 'Sagamore dashboard', $(if ($IsError) { 16 } else { 48 })) } catch { }
+    }
+}
+
+if ($Hidden) {
+    # Everything this server prints ends up here instead of in an invisible window.
+    $null = Start-Transcript -Path (Join-Path $LogDirectory ('dashboard-server-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))) -Force
+}
+
+# ------------------------------------------------------------------
+# Already running? Reopen it instead of failing on a busy port.
+# ------------------------------------------------------------------
+if (Test-Path $SessionFile) {
+    $prev = $null
+    try { $prev = Get-Content $SessionFile -Raw | ConvertFrom-Json -AsHashtable } catch { }
+    $alive = $false
+    if ($prev -and $prev.pid -and (Get-Process -Id $prev.pid -ErrorAction SilentlyContinue)) {
+        # The process id could have been reused by something else, so also ask the server itself.
+        try {
+            $null = Invoke-WebRequest "http://localhost:$($prev.port)/api/info" -Headers @{ 'X-Sagamore-Token' = $prev.token } -TimeoutSec 3 -UseBasicParsing
+            $alive = $true
+        } catch { }
+    }
+    if ($alive) {
+        Write-Host "The dashboard is already running (process $($prev.pid)). Opening it." -ForegroundColor Green
+        Write-Host "  Open:   $($prev.url)"
+        if (-not $NoBrowser) { Start-Process $prev.url }
+        if ($Hidden) { Stop-Transcript | Out-Null }
+        exit 0
+    }
+    Remove-Item $SessionFile -Force -ErrorAction SilentlyContinue   # left over from a crash or power cut
+}
 
 # ------------------------------------------------------------------
 # Helpers
@@ -281,8 +336,16 @@ function Invoke-Request($Ctx) {
     $origin = $req.Headers['Origin']
     if ($origin -and $origin -notin $AllowedOrigins) { return Send-Json $Ctx 403 @{ error = 'Bad origin.' } }
     if ($req.Headers['X-Sagamore-Token'] -cne $Token) { return Send-Json $Ctx 403 @{ error = 'Missing or wrong token. Re-open the dashboard from the link printed by Start-SagamoreDashboard.ps1.' } }
+    $script:LastSeen = Get-Date   # the page is still open
 
     switch ("$method $path") {
+        'POST /api/shutdown' {
+            # Refused while a command runs: its output would no longer reach the page, and an Apply cut short
+            # by closing the page should not look finished.
+            if (Test-Running) { return Send-Json $Ctx 409 @{ error = 'A command is still running. Stop the dashboard when it has finished.' } }
+            $script:StopAsked = $true
+            return Send-Json $Ctx 200 @{ stopping = $true }
+        }
         'GET /api/info' {
             return Send-Json $Ctx 200 @{
                 configPath   = $ConfigPath
@@ -387,16 +450,20 @@ function Invoke-Request($Ctx) {
 $listener = [Net.HttpListener]::new()
 $listener.Prefixes.Add("http://localhost:$Port/")
 try { $listener.Start() } catch {
-    Write-Host "Could not listen on port $Port ($($_.Exception.Message)). Is the dashboard already running? Try -Port 8766." -ForegroundColor Red
+    Show-Notice "Could not start the Sagamore dashboard: port $Port is in use by another program ($($_.Exception.Message)). Close that program, or start the dashboard with -Port 8766." -IsError
+    if ($Hidden) { Stop-Transcript | Out-Null }
     exit 1
 }
 $url = "http://localhost:$Port/dashboard/#token=$Token"
+# Lets a second start reopen this one (see the top of the script). Removed again when this server stops.
+[IO.File]::WriteAllText($SessionFile, (@{ pid = $PID; port = $Port; token = $Token; url = $url; started = (Get-Date).ToString('o') } | ConvertTo-Json), $Utf8)
 Write-Host ''
 Write-Host 'Sagamore Permission Manager is running on this computer only.' -ForegroundColor Green
 Write-Host "  Config: $ConfigPath"
 Write-Host "  Drop:   $DropFolder  (drag files here to send them to a Teams channel)"
 Write-Host "  Open:   $url"
-Write-Host '  Press Ctrl+C to stop.'
+Write-Host $(if ($IdleMinutes -gt 0) { "  Stops by itself $IdleMinutes min after the page is closed, or with 'Stop dashboard' in the page." } else { "  Stop it with 'Stop dashboard' in the page." })
+if (-not $Hidden) { Write-Host '  Ctrl+C here also stops it.' }
 Write-Host ''
 
 # Start-up OneDrive check (also starts OneDrive if it is installed but not running).
@@ -412,20 +479,42 @@ try {
 } catch { Write-Host "OneDrive check failed: $($_.Exception.Message)" -ForegroundColor Yellow }
 if (-not $NoBrowser) { Start-Process $url }
 
+function Test-ShouldStop {
+    <# True when the page asked to stop, or it has been gone for -IdleMinutes and no command is running. #>
+    if ($script:StopAsked) { Write-Host 'Stopped from the page.' -ForegroundColor Green; return $true }
+    if ($IdleMinutes -le 0) { return $false }
+    if (((Get-Date) - $script:LastSeen).TotalMinutes -lt $IdleMinutes) { return $false }
+    if (Test-Running) { return $false }      # never walk away from a running Preview/Apply/Send
+    Write-Host "No page open for $IdleMinutes min -- stopping." -ForegroundColor Green
+    return $true
+}
+
 try {
-    while ($listener.IsListening) {
+    $stop = $false
+    while ($listener.IsListening -and -not $stop) {
         $task = $listener.GetContextAsync()
-        while (-not $task.AsyncWaitHandle.WaitOne(250)) { }   # short waits so Ctrl+C is honoured
+        # Short waits so Ctrl+C is honoured, and so idle/stop is noticed even when no request arrives.
+        while (-not $task.AsyncWaitHandle.WaitOne(250)) {
+            if (Test-ShouldStop) { $stop = $true; break }
+        }
+        if ($stop) { break }
         $ctx = $task.GetAwaiter().GetResult()
         try { Invoke-Request $ctx }
         catch {
             Write-Host "  ! $($_.Exception.Message)" -ForegroundColor Red
             try { Send-Json $ctx 500 @{ error = $_.Exception.Message } } catch { Write-Verbose 'Client went away.' }
         }
+        if (Test-ShouldStop) { $stop = $true }   # e.g. right after answering POST /api/shutdown
     }
 } finally {
     $listener.Stop(); $listener.Close()
+    # Only remove the session file if it is still ours (a newer server may have replaced it).
+    try {
+        $s = Get-Content $SessionFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+        if ($s.pid -eq $PID) { Remove-Item $SessionFile -Force }
+    } catch { }
     if ($script:Run -and -not $script:Run.Done -and -not $script:Run.Process.HasExited) {
         Write-Host "A run is still going in the background (log: $($script:Run.OutFile)). It will finish on its own." -ForegroundColor Yellow
     }
+    if ($Hidden) { try { Stop-Transcript | Out-Null } catch { } }
 }

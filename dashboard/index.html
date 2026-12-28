@@ -105,6 +105,7 @@ pre.runlog{max-height:340px;overflow:auto;white-space:pre-wrap;word-break:normal
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--surface2);border:1px solid var(--border2);padding:8px 16px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
 .hidden{display:none!important}
+.dlg-stop{position:fixed;inset:0;background:#000a;z-index:1000}
 /* OneDrive + drop folder (local runner only) */
 .pill.link{cursor:pointer;background:none}
 .chk-row{display:flex;gap:8px;align-items:flex-start;margin:6px 0;font-size:13px}
@@ -139,6 +140,7 @@ dialog.dlg::backdrop{background:#0008}
   <button class="btn" id="btn-open">Open config…</button>
   <button class="btn primary" id="btn-save" disabled>Save config</button>
   <button class="btn" id="btn-theme" title="Toggle light/dark">◐</button>
+  <button class="btn hidden" id="btn-stop" title="Stop the dashboard on this computer (start it again from the desktop shortcut)">Stop dashboard</button>
   <input type="file" id="file-in" accept=".json,application/json" class="hidden">
 </header>
 
@@ -794,6 +796,33 @@ async function doSend(){
   closeDrop(false); pick.files=new Set(); pick.errors=[];
   runFrom=0; shownRunId=null; runStatus=r.data; renderRunner(); pollRun();
   toast('Sending… progress is shown under "Apply changes".');
+}
+/* ---------- stopping, and noticing that the dashboard has stopped ----------
+   The server (Start-SagamoreDashboard.ps1) stops when asked here, or by itself when no page has checked in
+   for its -IdleMinutes. This page checks in once a minute even if nothing else is polling, so an open tab
+   keeps it running. If a check-in fails (stopped elsewhere, PC woke from sleep after it timed out), the page
+   says so instead of failing silently on the next click. */
+function showStopped(why){
+  if($('stopped-note'))return;
+  document.body.append(el('div',{id:'stopped-note',class:'dlg-stop'},
+    el('div',{class:'card',style:'max-width:460px;margin:20vh auto;text-align:center'},
+      el('h2',{style:'justify-content:center',text:'Dashboard stopped'}),
+      el('p',{style:'margin:10px 0',text:why}),
+      el('p',{class:'mini',text:'Start it again from the "Sagamore Dashboard" shortcut on the desktop. You can close this tab.'}))));
+}
+if(LOCAL){
+  $('btn-stop').classList.remove('hidden');
+  $('btn-stop').onclick=async()=>{
+    if(dirty&&!confirm('You have unsaved config changes. Stop anyway and lose them?'))return;
+    if(!dirty&&!confirm('Stop the Sagamore dashboard?'))return;
+    let r; try{r=await api('POST','/api/shutdown');}catch(e){showStopped('The dashboard had already stopped.');return;}
+    if(!r.ok){toast((r.data&&r.data.error)||'Could not stop the dashboard.');return;}
+    showStopped('The dashboard has been stopped.');
+  };
+  setInterval(async()=>{
+    try{const r=await api('GET','/api/info'); if(r.status===403)showStopped('This page belongs to an earlier start of the dashboard.');}
+    catch(e){showStopped('The dashboard is no longer running (it stops itself when no page is open, e.g. while the computer was asleep).');}
+  },60000);
 }
 })();
 </script>

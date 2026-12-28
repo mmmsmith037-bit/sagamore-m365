@@ -137,7 +137,27 @@ This opens the dashboard in your browser, already loaded with `config/sagamore.c
 4. **Audit**: confirms SharePoint and Teams match the config.
 
 Output streams into the page and is saved to `logs/dashboard-*.txt`. The server only listens on `localhost`,
-needs a random per-start token (in the link it opens), and can only run that fixed list of commands. Ctrl+C stops it.
+needs a random per-start token (in the link it opens), and can only run that fixed list of commands.
+
+**Desktop shortcut (no PowerShell window).** Once, as the Windows user who will use the dashboard, from the repo folder:
+
+```powershell
+./scripts/New-SagamoreShortcut.ps1
+```
+
+This puts **Sagamore Dashboard** on the desktop. Double-clicking it opens the dashboard with no console window
+(`pwsh -WindowStyle Hidden ... -Hidden`).
+- **Stopping:** **Stop dashboard** in the page stops it. It also stops by itself 10 minutes after the page is
+  closed (`-IdleMinutes`; 0 = never), but never while a Preview, Apply, Audit or Send is still running. Stop is
+  refused during a run too.
+- **Double-clicking again** while it runs reopens the same dashboard. The running server's address and token are
+  in `logs/dashboard-session.json`, which is why `logs/` must stay admin-only (see Security notes).
+- **Errors:** a start-up problem (e.g. the port taken by another program) is shown in a message box. Everything
+  the server prints goes to `logs/dashboard-server-*.log`.
+- **After waking from sleep:** if the page was left open while the PC slept for longer than the idle time, the
+  page shows "Dashboard stopped". Double-click the shortcut again.
+
+Started from a PowerShell window instead, it behaves the same, and Ctrl+C also stops it.
 
 **Manual:** open `dashboard/index.html` in Edge or Chrome → **Open config…** → pick `config/sagamore.config.json`.
 
@@ -253,7 +273,8 @@ Rules the code enforces:
 |---|---|
 | `scripts/Register-SagamoreApp.ps1` | One-time app registration; writes Client ID to config |
 | `scripts/Install-Sagamore.ps1` | Install / re-apply. `-PlanOnly`, `-WhatIf`, `-PermissionsOnly`, `-SkipTeams` |
-| `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check |
+| `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check. Stops from the page or when idle |
+| `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window |
 | `scripts/Send-SagamoreDrop.ps1` | Upload drop-folder files to a channel folder and force them to inherit. Started by the dashboard; `-PlanOnly` is offline |
 | `scripts/Invoke-SagamoreRun.ps1` | Used by the dashboard only: runs the installer, audit or drop upload with plain-text output |
 | `scripts/Test-SagamoreInstall.ps1` | Read-only audit with CSV report |

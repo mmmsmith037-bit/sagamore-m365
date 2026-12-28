@@ -161,7 +161,7 @@ catch {
 }
 
 $csv = Join-Path $LogDirectory "audit-$stamp.csv"
-$rows | Export-Csv -Path $csv -NoTypeInformation -Encoding utf8
+$rows | Export-Csv -Path $csv -Encoding utf8
 $fails = @($rows | Where-Object Status -eq 'FAIL').Count
 Write-SagamoreSection 'Audit result'
 Write-SagamoreLog "Report: $csv"

@@ -36,9 +36,20 @@ Also 2026-12-16: managed folders are synced by diff (`Sync-SagamoreFolderAccess`
 folders are not written, changes grant before they remove, only first-time folders use -ClearExisting. The register
 script prints/saves an Internal notes text (`Get-SagamoreAppNotes`); uninstall names the app to delete. Neither can
 write to the app itself (no Application.ReadWrite.All, on purpose).
-Not done yet (needs Marshall / tenant access, can't be done offline):
-1. Create `config/sagamore.config.json` with real UPNs, roles and clients.
-2. `Register-SagamoreApp.ps1` (Cloud Application Administrator, AmShot), then lock the app down (README step 2).
-3. First install: `-WhatIf`, then for real, then the audit.
-4. Import Joe's existing client folders.
-5. Hand the dashboard over to Joe and train staff.
+2026-12-28: INSTALLED for real; the audit matches the config. Facts learned on install day:
+- The tenant is GoDaddy-created: `tenant.name` is `netorgft6773043` (SharePoint `netorgft6773043.sharepoint.com`), while
+  e-mail/UPNs are `@sagamorealliance.com`. It is NOT GoDaddy-federated (admin.microsoft.com opens normally).
+- The site took over an EXISTING Microsoft 365 group `sagamorealliance` (it holds Planner/calendar "Tres Mgmt Calendar",
+  which Joe uses). Its library's default Visitors/Members grants were removed by design; the calendar is untouched.
+  `admin@netorgft6773043.onmicrosoft.com` and `amshot@sagamorealliance.com` are Team members not in config: the
+  installer only warns about them (they keep calendar/General, no file access).
+- First run failed with "the specified user c:0t.c|tenant|<id> could not be found": new security groups were not yet
+  visible to SharePoint. A rerun ~15 min later succeeded. TODO: wait for/retry group resolution before library and
+  folder grants (update tests/sim/FakeTenant.ps1 with it).
+- The rehearsal (README 2b) was skipped; the drop folder has not yet been tested against the live site.
+Added 2026-12-28: dashboard can run without a window (`New-SagamoreShortcut.ps1`, `-Hidden`, Stop button, `-IdleMinutes`,
+`logs/dashboard-session.json` so a second start reopens the first). `-NoTypeInformation` removed (no-op since PS 6).
+Not done yet:
+1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
+2. Import Joe's existing client folders.
+3. Hand the dashboard over to Joe (desktop shortcut) and train staff.

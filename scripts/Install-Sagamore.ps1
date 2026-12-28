@@ -542,7 +542,7 @@ try {
     # --------------------------------------------------------------
     Write-SagamoreSection 'Permission report'
     $csv = Join-Path $LogDirectory "permissions-$stamp.csv"
-    $report | Export-Csv -Path $csv -NoTypeInformation -Encoding utf8
+    $report | Export-Csv -Path $csv -Encoding utf8
     Write-SagamoreLog "Report: $csv" -Level SUCCESS
     if (-not $WhatIfPreference) {
         try {

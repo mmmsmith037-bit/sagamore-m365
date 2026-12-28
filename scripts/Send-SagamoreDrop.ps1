@@ -183,7 +183,7 @@ try {
     # 5. History
     # ------------------------------------------------------------------
     if ($results.Count) {
-        $results | Export-Csv -Path $historyPath -NoTypeInformation -Append -Encoding utf8
+        $results | Export-Csv -Path $historyPath -Append -Encoding utf8
         Write-SagamoreLog "History: $historyPath" -Level INFO
     }
 }

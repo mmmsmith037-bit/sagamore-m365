@@ -197,3 +197,92 @@ Describe 'Dashboard server: drop folder and OneDrive' {
         $o.autoStarted | Should -BeFalse     # -NoOneDriveStart
     }
 }
+
+Describe 'Dashboard server: running without a window' {
+    BeforeAll {
+        $script:Root2 = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+        $script:Pwsh2 = (Get-Process -Id $PID).Path
+        # Starts a server in its own temp folder and waits until it answers. Returns @{ Proc; Base; Tok; Dir; Logs }.
+        function script:Start-TestServer([double]$Idle = 0, [string]$Dir, [int]$Port = (Get-Random -Minimum 40001 -Maximum 50000)) {
+            if (-not $Dir) { $Dir = Join-Path ([IO.Path]::GetTempPath()) ('sagamore-srv2-' + [guid]::NewGuid().ToString('n')); New-Item -ItemType Directory $Dir | Out-Null }
+            $cfg = Join-Path $Dir 'sagamore.config.json'
+            if (-not (Test-Path $cfg)) { Copy-Item (Join-Path $Root2 'config' 'sagamore.config.example.json') $cfg }
+            $logs = Join-Path $Dir 'logs'; $tok = 'test-' + [guid]::NewGuid().ToString('n')
+            $a = @{
+                FilePath = $Pwsh2; PassThru = $true
+                ArgumentList = @('-NoProfile', '-File', (Join-Path $Root2 'scripts' 'Start-SagamoreDashboard.ps1'), '-ConfigPath', $cfg,
+                    '-Port', $Port, '-LogDirectory', $logs, '-DropFolder', (Join-Path $Dir 'drop'), '-NoOneDriveStart', '-NoBrowser',
+                    '-Token', $tok, '-IdleMinutes', $Idle.ToString([Globalization.CultureInfo]::InvariantCulture))
+                RedirectStandardOutput = (Join-Path $Dir ("out-$tok.txt"))
+            }
+            if ($IsWindows) { $a.WindowStyle = 'Hidden'; $a.Remove('RedirectStandardOutput') }
+            $p = Start-Process @a
+            $base = "http://localhost:$Port"
+            $deadline = (Get-Date).AddSeconds(30)
+            do { Start-Sleep -Milliseconds 300; try { $null = Invoke-WebRequest "$base/dashboard/" -TimeoutSec 2; $up = $true } catch { $up = $false } }
+            until ($up -or (Get-Date) -gt $deadline -or $p.HasExited)
+            @{ Proc = $p; Base = $base; Tok = $tok; Dir = $Dir; Logs = $logs; Port = $Port; Up = $up }
+        }
+        function script:Post2($S, [string]$Path) {
+            $r = Invoke-WebRequest "$($S.Base)$Path" -Method POST -Headers @{ 'X-Sagamore-Token' = $S.Tok } -SkipHttpErrorCheck -TimeoutSec 10
+            [pscustomobject]@{ Status = [int]$r.StatusCode; Data = ($r.Content | ConvertFrom-Json -AsHashtable) }
+        }
+    }
+
+    It 'writes a session file, stops from the page, and removes the session file' {
+        $s = Start-TestServer
+        $s.Up | Should -BeTrue
+        $session = Get-Content (Join-Path $s.Logs 'dashboard-session.json') -Raw | ConvertFrom-Json -AsHashtable
+        $session.pid | Should -Be $s.Proc.Id
+        $session.url | Should -Match "localhost:$($s.Port)/dashboard/#token=$($s.Tok)"
+
+        (Invoke-WebRequest "$($s.Base)/api/shutdown" -Method POST -SkipHttpErrorCheck).StatusCode | Should -Be 403   # token required
+        (Post2 $s '/api/shutdown').Status | Should -Be 200
+        $s.Proc.WaitForExit(10000) | Should -BeTrue
+        Join-Path $s.Logs 'dashboard-session.json' | Should -Not -Exist
+    }
+
+    It 'refuses to stop while a command is running' {
+        $s = Start-TestServer
+        try {
+            # Plan (offline) takes a few seconds: long enough to ask for a stop while it runs.
+            $r = Invoke-WebRequest "$($s.Base)/api/run" -Method POST -Body '{"action":"plan"}' -ContentType 'application/json' -Headers @{ 'X-Sagamore-Token' = $s.Tok } -SkipHttpErrorCheck
+            $r.StatusCode | Should -Be 202
+            $stop = Post2 $s '/api/shutdown'
+            $stop.Status | Should -Be 409
+            $stop.Data.error | Should -Match 'still running'
+            $s.Proc.HasExited | Should -BeFalse
+        } finally { if (-not $s.Proc.HasExited) { $s.Proc.Kill($true) } }
+    }
+
+    It 'stops by itself when no page has checked in for -IdleMinutes' {
+        $s = Start-TestServer -Idle 0.05      # 3 seconds
+        $s.Up | Should -BeTrue
+        $s.Proc.WaitForExit(20000) | Should -BeTrue
+        Join-Path $s.Logs 'dashboard-session.json' | Should -Not -Exist
+    }
+
+    It 'reopens the running dashboard instead of failing when started a second time' {
+        $first = Start-TestServer
+        try {
+            $first.Up | Should -BeTrue
+            # Same folder (same logs/session file), different port: the second start must find the first and exit 0.
+            $second = Start-TestServer -Dir $first.Dir
+            $second.Proc.WaitForExit(20000) | Should -BeTrue
+            $second.Proc.ExitCode | Should -Be 0
+            $first.Proc.HasExited | Should -BeFalse
+            (Get-Content (Join-Path $first.Logs 'dashboard-session.json') -Raw | ConvertFrom-Json).pid | Should -Be $first.Proc.Id
+        } finally { if (-not $first.Proc.HasExited) { $first.Proc.Kill($true) } }
+    }
+
+    It 'ignores a session file left behind by a crash' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ('sagamore-srv2-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory (Join-Path $dir 'logs') -Force | Out-Null
+        @{ pid = 999999; port = 1; token = 'x'; url = 'http://localhost:1/' } | ConvertTo-Json | Set-Content (Join-Path $dir 'logs' 'dashboard-session.json')
+        $s = Start-TestServer -Dir $dir
+        try {
+            $s.Up | Should -BeTrue
+            (Get-Content (Join-Path $dir 'logs' 'dashboard-session.json') -Raw | ConvertFrom-Json).pid | Should -Be $s.Proc.Id
+        } finally { if (-not $s.Proc.HasExited) { $s.Proc.Kill($true) } }
+    }
+}
