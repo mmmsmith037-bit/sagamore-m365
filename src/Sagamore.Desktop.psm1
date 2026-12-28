@@ -87,8 +87,10 @@ function Test-SagamoreOneDriveState {
           @{ Overall = 'ok'|'warn'|'fail'|'unsupported'; Checks = @( @{ Id; Label; Status; Detail; Fix } ); SyncedPath }
         Status per check: ok / warn / fail. Fix is a plain-English next step ('' when nothing to do).
 
-        Signed in = a work account whose SharePoint host is <tenant>-my.sharepoint.com (the tenant in config).
-        Falls back to the e-mail domain of the people in config when SPOResourceId is not recorded.
+        Signed in = a work account whose SharePoint host is <tenant>-my.sharepoint.<cloud> (the tenant in config),
+        or, when OneDrive did not record the host, whose e-mail domain is used by the people in config.
+        A Sagamore e-mail connected to a DIFFERENT SharePoint host is a warning that names both values, because
+        the likely cause is a wrong tenant.name in config (see the signed-in check below).
         Library synced = the sync app syncs a URL under the Sagamore site (https://<tenant>.sharepoint.com/sites/<alias>/...).
         A missing library sync is only a WARNING: uploads from the drop folder and the dashboard work without it.
     #>
@@ -124,22 +126,62 @@ function Test-SagamoreOneDriveState {
         Fix    = $(if ($running -or -not $installed) { '' } else { 'Click "Start OneDrive".' }) })
 
     # 3. signed in to THIS tenant (a personal account or another company's account does not count)
+    #
+    # Two independent signals per signed-in work account:
+    #   host   - the SharePoint address OneDrive is connected to (SPOResourceId, e.g. https://contoso-my.sharepoint.com/).
+    #            Its first label, minus "-my", is the tenant name. Any SharePoint cloud suffix counts
+    #            (.sharepoint.com, .sharepoint.us for GCC High, .sharepoint.de, .sharepoint.cn).
+    #   domain - the account's e-mail domain is one used by people/adminUpns in config.
+    # Outcomes:
+    #   host matches tenant.name                -> ok
+    #   no host recorded, domain matches        -> ok (older OneDrive builds do not record the host)
+    #   host differs but domain matches         -> WARN. The account is clearly a Sagamore one, so the likelier
+    #                                              problem is tenant.name in config, which the installer also
+    #                                              uses for every sign-in and site address. Name both values.
+    #   neither                                 -> fail (personal / other company's account, or none at all)
     $accounts = @($Facts.Accounts)
-    $match = @($accounts | Where-Object {
+    $tenantOf = {
+        param([string]$Res)
+        if (-not $Res) { return '' }
+        try { $h = ([uri]$Res).Host.ToLower() } catch { return '' }
+        if ($h -notmatch '^([a-z0-9-]+?)(-my)?\.sharepoint\.[a-z.]+$') { return '' }
+        $Matches[1]
+    }
+    $rows = @($accounts | ForEach-Object {
         $res = [string]$_.SpoResourceId
-        if ($res) {
-            try { ([uri]$res).Host.ToLower() -eq $myHost } catch { $false }
-        } else {
-            ([string]$_.Email).Split('@')[-1].ToLower() -in $domains
+        $t = & $tenantOf $res
+        [pscustomobject]@{
+            Email       = [string]$_.Email
+            Host        = $(if ($res) { try { ([uri]$res).Host.ToLower() } catch { $res } } else { '' })
+            HostTenant  = $t
+            HostMatch   = [bool]($t -and $t -eq $tenant.ToLower())
+            DomainMatch = ([string]$_.Email).Split('@')[-1].ToLower() -in $domains
         }
     })
-    $signedIn = $match.Count -gt 0
-    $others = @($accounts | Where-Object { $_ -notin $match } | ForEach-Object { $_.Email })
-    $checks.Add(@{ Id = 'signedIn'; Label = 'Signed in to Sagamore'; Status = $(if ($signedIn) { 'ok' } else { 'fail' })
-        Detail = $(if ($signedIn) { "Signed in as $($match[0].Email)." }
-                   elseif ($others.Count) { "Signed in only as $($others -join ', '), which is not a Sagamore account." }
-                   else { 'No work or school account is signed in to OneDrive.' })
-        Fix    = $(if ($signedIn) { '' } else { 'Open OneDrive (cloud icon by the clock) > Settings > Account > Add an account, and sign in with your Sagamore e-mail.' }) })
+    $exact   = @($rows | Where-Object { $_.HostMatch -or (-not $_.Host -and $_.DomainMatch) })
+    $mismatch = @($rows | Where-Object { -not $_.HostMatch -and $_.Host -and $_.DomainMatch })
+    $others  = @($rows | Where-Object { -not $_.DomainMatch -and -not $_.HostMatch } | ForEach-Object Email)
+
+    if ($exact.Count) {
+        $status = 'ok'
+        $detail = "Signed in as $($exact[0].Email)$(if ($exact[0].Host) { " ($($exact[0].Host))" })."
+        $fix = ''
+    } elseif ($mismatch.Count) {
+        $m = $mismatch[0]
+        $status = 'warn'
+        $detail = "Signed in as $($m.Email), but OneDrive is connected to $($m.Host), while config tenant.name is '$tenant' ($myHost)."
+        $fix = $(if ($m.HostTenant) {
+            "If '$tenant' is wrong, the installer will not find the site either: set tenant.name to '$($m.HostTenant)' in config. If '$tenant' is right, this account is in a different tenant."
+        } else {
+            "OneDrive reports an unusual SharePoint address. Check tenant.name in config against the address in the SharePoint admin center."
+        })
+    } else {
+        $status = 'fail'
+        $detail = $(if ($others.Count) { "Signed in only as $($others -join ', '), which is not an account of the people in config." }
+                    else { 'No work or school account is signed in to OneDrive.' })
+        $fix = 'Open OneDrive (cloud icon by the clock) > Settings > Account > Add an account, and sign in with your Sagamore e-mail.'
+    }
+    $checks.Add(@{ Id = 'signedIn'; Label = 'Signed in to Sagamore'; Status = $status; Detail = $detail; Fix = $fix })
 
     # 4. Sagamore library synced to this PC (warning only)
     $lib = @($Facts.Libraries | Where-Object {

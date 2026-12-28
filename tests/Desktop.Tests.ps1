@@ -61,6 +61,33 @@ Describe 'OneDrive evaluation' {
         Status (Test-SagamoreOneDriveState -Facts $f -Config (New-Cfg)) 'signedIn' | Should -Be 'fail'
     }
 
+    It 'warns (not fails) for a Sagamore e-mail on a different SharePoint host, and names both values' {
+        # Real case 2026-12-28: joe.evans@sagamorealliance.com was reported as "not a Sagamore account".
+        $f = New-Facts
+        $f.Accounts = @(@{ Email = 'joe.evans@sagamorealliance.com'; SpoResourceId = 'https://sagamoreallianceinc-my.sharepoint.com/'; UserFolder = '' })
+        $s = Test-SagamoreOneDriveState -Facts $f -Config (New-Cfg)
+        $c = $s.Checks | Where-Object Id -eq 'signedIn'
+        $c.Status | Should -Be 'warn'
+        $c.Detail | Should -Match 'joe\.evans@sagamorealliance\.com'
+        $c.Detail | Should -Match 'sagamoreallianceinc-my\.sharepoint\.com'
+        $c.Detail | Should -Match "tenant\.name is 'sagamorealliance'"
+        $c.Detail | Should -Not -Match 'not a'
+        $c.Fix | Should -Match "set tenant\.name to 'sagamoreallianceinc'"
+        $s.Overall | Should -Be 'warn'
+    }
+
+    It 'accepts the tenant on any SharePoint cloud (e.g. GCC High .sharepoint.us)' {
+        $f = New-Facts
+        $f.Accounts = @(@{ Email = 'joe@sagamorealliance.com'; SpoResourceId = 'https://sagamorealliance-my.sharepoint.us/'; UserFolder = '' })
+        Status (Test-SagamoreOneDriveState -Facts $f -Config (New-Cfg)) 'signedIn' | Should -Be 'ok'
+    }
+
+    It 'still fails for another company''s e-mail even if it looks similar' {
+        $f = New-Facts
+        $f.Accounts = @(@{ Email = 'joe@sagamore-alliance.net'; SpoResourceId = 'https://sagamorealliancenet-my.sharepoint.com/'; UserFolder = '' })
+        Status (Test-SagamoreOneDriveState -Facts $f -Config (New-Cfg)) 'signedIn' | Should -Be 'fail'
+    }
+
     It 'accepts an account by e-mail domain when OneDrive did not record the SharePoint host' {
         $f = New-Facts; $f.Accounts = @(@{ Email = 'laci@sagamorealliance.com'; SpoResourceId = ''; UserFolder = '' })
         Status (Test-SagamoreOneDriveState -Facts $f -Config (New-Cfg)) 'signedIn' | Should -Be 'ok'
