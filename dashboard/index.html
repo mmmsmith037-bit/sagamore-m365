@@ -785,7 +785,7 @@ function stepConfirm(){
   body.append(el('label',{class:'check',style:'margin-top:12px;color:var(--text)'},
     el('input',{type:'checkbox',checked:pick.ack,onchange:(e)=>{pick.ack=e.target.checked;send.disabled=!pick.ack;}}),
     el('span',{text:'I understand these files will take the permissions of this channel folder, and only the people listed above will be able to open them.'})));
-  body.append(el('p',{class:'mini',style:'margin-top:6px',text:'A Microsoft sign-in window may open. After upload, each file is checked to make sure it inherits, and your local copy moves to _Sent in the drop folder.'}));
+  body.append(el('p',{class:'mini',style:'margin-top:6px',text:'If this folder is synced to this PC (OneDrive), the files are moved into it and OneDrive uploads them: no sign-in, one copy, AutoSave keeps working. Otherwise (or with Replace ticked) a Microsoft sign-in window opens, each file is uploaded and checked to make sure it inherits, and your local copy moves to _Sent.'}));
   foot.append(el('button',{class:'btn',onclick:()=>{pick.errors=[];stepWhere();}},'← Back'),send);
 }
 

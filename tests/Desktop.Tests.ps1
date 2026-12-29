@@ -420,3 +420,75 @@ Describe 'Filing into the synced library' {
         }
     }
 }
+
+Describe 'Send-SagamoreDrop.ps1 MOVE into the synced library (no sign-in)' {
+    BeforeAll {
+        $script:Send2 = Join-Path $Root 'scripts' 'Send-SagamoreDrop.ps1'
+        # Each test gets a fresh drop folder, logs folder and a fake "synced library" folder tree.
+        function script:New-MoveRig {
+            $base = Join-Path ([IO.Path]::GetTempPath()) ('sagamore-move-' + [guid]::NewGuid().ToString('n'))
+            $rig = @{ Base = $base; Drop = (Initialize-SagamoreDropFolder -Path (Join-Path $base 'drop')); Logs = Join-Path $base 'logs'; Lib = Join-Path $base 'Sagamore Alliance - Documents' }
+            New-Item -ItemType Directory $rig.Logs, ([IO.Path]::Combine($rig.Lib, 'Clients', 'Meridian-Group', 'Invoices')) -Force | Out-Null
+            $rig
+        }
+        function script:Invoke-Move($Rig, $Request, [switch]$NoMount, [switch]$PlanOnly) {
+            $req = Join-Path $Rig.Logs ('req-' + [guid]::NewGuid().ToString('n') + '.json')
+            $Request | ConvertTo-Json | Set-Content $req
+            $a = @('-NoProfile', '-File', $Send2, '-RequestPath', $req, '-ConfigPath', $ExamplePath, '-DropFolder', $Rig.Drop, '-LogDirectory', $Rig.Logs)
+            if (-not $NoMount) { $a += @('-LibraryMountPoint', $Rig.Lib) }
+            if ($PlanOnly) { $a += '-PlanOnly' }
+            $out = & pwsh @a 2>&1 | Out-String
+            [pscustomobject]@{ Exit = $LASTEXITCODE; Out = $out }
+        }
+    }
+    AfterEach { if ($script:Rig) { Remove-Item $Rig.Base -Recurse -Force -ErrorAction SilentlyContinue } }
+
+    It 'moves the file into the client folder: one copy, no _Sent copy, history written' {
+        $script:Rig = New-MoveRig
+        'pdf' | Set-Content (Join-Path $Rig.Drop 'Invoice 104.pdf')
+        $r = Invoke-Move $Rig @{ destination = 'Clients/Meridian-Group/Invoices'; files = @('Invoice 104.pdf'); acknowledged = $true }
+        $r.Exit | Should -Be 0
+        $r.Out | Should -Match 'Delivery:\s+MOVE'
+        $r.Out | Should -Not -Match 'Signing in'
+        [IO.Path]::Combine($Rig.Lib, 'Clients', 'Meridian-Group', 'Invoices', 'Invoice 104.pdf') | Should -Exist
+        Join-Path $Rig.Drop 'Invoice 104.pdf' | Should -Not -Exist
+        @(Get-ChildItem (Join-Path $Rig.Drop '_Sent') -Recurse -File | Where-Object Name -ne 'README.txt').Count | Should -Be 0
+        (Import-Csv (Join-Path $Rig.Logs 'drop-history.csv')).Result | Should -Be 'Sent'
+    }
+
+    It 'skips (never overwrites) a same-named file already in the client folder' {
+        $script:Rig = New-MoveRig
+        $existing = [IO.Path]::Combine($Rig.Lib, 'Clients', 'Meridian-Group', 'Invoices', 'a.pdf'); 'old' | Set-Content $existing
+        'new' | Set-Content (Join-Path $Rig.Drop 'a.pdf')
+        $r = Invoke-Move $Rig @{ destination = 'Clients/Meridian-Group/Invoices'; files = @('a.pdf'); acknowledged = $true }
+        $r.Exit | Should -Be 1
+        $r.Out | Should -Match 'SKIPPED a.pdf'
+        Get-Content $existing | Should -Be 'old'
+        Join-Path $Rig.Drop 'a.pdf' | Should -Exist
+    }
+
+    It 'falls back to UPLOAD when the folder is not synced here, and needs the registered app for it' {
+        $script:Rig = New-MoveRig
+        'x' | Set-Content (Join-Path $Rig.Drop 'b.pdf')
+        $r = Invoke-Move $Rig @{ destination = 'Clients/Hartwell-Inc'; files = @('b.pdf'); acknowledged = $true }   # Hartwell folder not created locally
+        $r.Out | Should -Match 'Delivery:\s+UPLOAD -- the synced folder .* is not on this PC yet'
+        $r.Exit | Should -Be 2                          # example config: placeholder app id, so it stops before any sign-in
+        $r.Out | Should -Match 'clientId is still the placeholder'
+        Join-Path $Rig.Drop 'b.pdf' | Should -Exist
+    }
+
+    It 'uses UPLOAD when Replace is ticked, because only a signed-in upload can reset sharing' {
+        $script:Rig = New-MoveRig
+        'x' | Set-Content (Join-Path $Rig.Drop 'c.pdf')
+        $r = Invoke-Move $Rig @{ destination = 'Clients/Meridian-Group/Invoices'; files = @('c.pdf'); overwrite = $true; acknowledged = $true } -PlanOnly
+        $r.Out | Should -Match 'Delivery:\s+UPLOAD -- Replace was ticked'
+    }
+
+    It 'reports UPLOAD in the plan when nothing is synced on this PC' {
+        $script:Rig = New-MoveRig
+        'x' | Set-Content (Join-Path $Rig.Drop 'd.pdf')
+        $r = Invoke-Move $Rig @{ destination = 'Internal'; files = @('d.pdf'); acknowledged = $true } -NoMount -PlanOnly
+        $r.Exit | Should -Be 0
+        $r.Out | Should -Match 'Delivery:\s+UPLOAD -- this folder is not synced to this PC'
+    }
+}

@@ -182,12 +182,22 @@ Drag files into it at any time. When the dashboard is opened (and every 15 secon
    the channel folder for standard channels. The dialog lists exactly who can open that folder.
 2. **Confirm:** the files will take the folder's permissions and keep nothing they had before. Send stays
    disabled until the user ticks *I understand*.
-3. **Send:** `scripts/Send-SagamoreDrop.ps1` runs (Microsoft sign-in window, as with Preview/Apply) and its
-   output streams under *Apply changes*. It:
-   - refuses to upload at all if the destination is missing or its permissions have never been applied (run Apply first)
-   - skips a same-named file unless *Replace* was ticked (a replace keeps the old version in version history)
-   - after each upload, removes any unique permissions or sharing links on the file so it **inherits**, then reads it back to verify
-   - moves the local copy to `Sagamore Drop\_Sent\<date>\` (nothing is deleted) and appends to `logs/drop-history.csv`
+3. **Send:** `scripts/Send-SagamoreDrop.ps1` runs and its output streams under *Apply changes*. It delivers in one
+   of two ways (the output says which, on the `Delivery:` line):
+   - **MOVE (preferred, no sign-in).** If that folder is synced to this PC by OneDrive, each file is **moved** into
+     the local synced folder. OneDrive uploads it, it inherits the folder's permissions, and from then on it keeps
+     AutoSave and version history. There is one copy, so nobody ends up editing a stale duplicate. A same-named file
+     already there is skipped, never overwritten. The file shows in Teams once OneDrive has uploaded it (a green tick
+     in File Explorer).
+   - **UPLOAD (fallback).** If the folder is not synced here, or *Replace* was ticked, a Microsoft sign-in window
+     opens (as with Preview/Apply). The uploader then:
+     - refuses to upload at all if the destination is missing or its permissions have never been applied (run Apply first)
+     - skips a same-named file unless *Replace* was ticked (a replace keeps the old version in version history)
+     - after each upload, removes any unique permissions or sharing links on the file so it **inherits**, then reads it back to verify
+     - moves the local copy to `Sagamore Drop\_Sent\<date>\` (nothing is deleted)
+   Either way every file is recorded in `logs/drop-history.csv`.
+
+   To get MOVE, sync the library once: OneDrive card > **Open library** > **Sync** (or **Add shortcut to My files**).
 
 Folders dropped into it are listed but **not uploaded**: a dropped folder named `Invoices` would be open to the
 whole channel until the next permissions run. Drop the files, or zip the folder.
