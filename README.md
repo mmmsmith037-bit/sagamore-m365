@@ -234,6 +234,51 @@ The dashboard does not sync files itself.
 - **Endpoint security:** the dashboard runs only `pwsh -File scripts/Invoke-SagamoreRun.ps1` with fixed arguments
   (no encoded commands). If EDR still flags it, allow-list that script path.
 
+## Sagamore Save widget (save to a client from Excel, or drop files)
+
+A small window that stays on top, for the owner's PC. It saves work into the right client's folder **inside the
+OneDrive-synced library**, so there is one copy: OneDrive uploads it, it takes that folder's permissions, it
+shows in the channel's Client Files tab, and AutoSave and version history keep working.
+
+**Set up once** (Windows, as Joe):
+1. Sync the library: dashboard > OneDrive card > **Open library** > **Sync**.
+2. `./scripts/New-SagamoreShortcut.ps1 -Widget` puts **Sagamore Save** on the desktop.
+
+**Using it:**
+1. Pick the **Client** (type to search) and the **Folder**. The window lists who can open files there (from config)
+   and where that folder is on this PC.
+2. To save from Excel: type a name, then **Save open Excel workbook here**. It checks the workbook's contents for
+   *other* clients' names, shows the folder and who can open it, and asks to confirm, twice if another client
+   is mentioned. Then it does Excel's Save As into the synced folder, and Excel carries on with that copy, with
+   AutoSave. If the workbook had been saved somewhere else before, that old copy stays where it was and the window
+   says where.
+3. To file other files, drag them onto the drop area. The same check and confirmation run, then each file is
+   **moved** in.
+4. **Open folder** shows the folder in File Explorer.
+
+**Rules it keeps:**
+- It never overwrites. If a name is taken it offers `Name (2)` or skips it.
+- Folders are not accepted. Drop the files inside them (a folder called `Invoices` is meant to be owner-only).
+- Files still open in another program are skipped until closed.
+- Nothing signs in to Microsoft 365, and nothing changes permissions.
+- Every save and move is added to `logs/drop-history.csv`.
+
+**The contents check** reads names from the config's clients (e.g. `Meridian-Group` -> "Meridian-Group",
+"Meridian Group", "MeridianGroup", and "Meridian" when no other client starts with it) in the file name and in the
+text of Word/Excel/PowerPoint and plain-text files. PDFs and pictures are checked by file name only. It is a
+safety net, not a block: a file can rightly mention another client.
+
+**Not yet:** Word and PowerPoint (Excel only for now), a tray icon and hotkey, and a staff version (staff PCs have
+no config; their list would come from their own synced folder).
+
+**First-use check (by hand, needs Excel):**
+1. A new, unsaved workbook saves into a client folder, and its AutoSave switch turns on.
+2. A workbook typed with another client's name triggers the second warning.
+3. Saving while typing in a cell gives the "Excel is busy" message, not a crash.
+4. A file dropped from Downloads moves (it is gone from Downloads) and shows a green tick in File Explorer, then
+   appears in Teams.
+5. A same-named file is offered as `Name (2)`.
+
 ## Permission model
 
 | Where | Owner | Member | Support |
@@ -284,7 +329,8 @@ Rules the code enforces:
 | `scripts/Register-SagamoreApp.ps1` | One-time app registration; writes Client ID to config |
 | `scripts/Install-Sagamore.ps1` | Install / re-apply. `-PlanOnly`, `-WhatIf`, `-PermissionsOnly`, `-SkipTeams` |
 | `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check. Stops from the page or when idle |
-| `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window |
+| `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window (`-Widget`: the Sagamore Save shortcut) |
+| `scripts/Start-SagamoreWidget.ps1` | Sagamore Save: always-on-top window to save the open Excel workbook, or drop files, into a client folder |
 | `scripts/Send-SagamoreDrop.ps1` | Upload drop-folder files to a channel folder and force them to inherit. Started by the dashboard; `-PlanOnly` is offline |
 | `scripts/Invoke-SagamoreRun.ps1` | Used by the dashboard only: runs the installer, audit or drop upload with plain-text output |
 | `scripts/Test-SagamoreInstall.ps1` | Read-only audit with CSV report |

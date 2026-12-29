@@ -49,6 +49,15 @@ write to the app itself (no Application.ReadWrite.All, on purpose).
 - The rehearsal (README 2b) was skipped; the drop folder has not yet been tested against the live site.
 Added 2026-12-28: dashboard can run without a window (`New-SagamoreShortcut.ps1`, `-Hidden`, Stop button, `-IdleMinutes`,
 `logs/dashboard-session.json` so a second start reopens the first). `-NoTypeInformation` removed (no-op since PS 6).
+Added 2026-12-29 (branch save-to-client-widget): ONE COPY rule. Files are moved / Excel-saved INTO the OneDrive-synced
+library, never uploaded as a copy, whenever the folder is synced on the PC (AutoSave, version history, no duplicates).
+- Send-SagamoreDrop.ps1: MOVE mode (no sign-in) when synced; UPLOAD only as fallback or for Replace.
+- Sagamore Save widget (`scripts/Start-SagamoreWidget.ps1`, WPF, Windows/owner only) + `src/Sagamore.Office.psm1`
+  (Excel via COM: a P/Invoke GetActiveObject helper, because .NET has no Marshal.GetActiveObject).
+- Contents check: Test-SagamoreFilingCheck warns when a file mentions another client's name (config client names only;
+  no alias field yet -- adding one means validation in BOTH Common.psm1 and plan.js).
+- The WPF/COM parts are not covered by automated tests beyond -SelfTest (window builds) and "Excel not running":
+  README has a hand checklist. Word/PowerPoint, tray icon/hotkey and a staff version are not built.
 Not done yet:
 1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
 2. Import Joe's existing client folders.
