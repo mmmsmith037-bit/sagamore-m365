@@ -365,4 +365,264 @@ function Test-SagamoreDropRequest {
     return @{ Errors = $errs.ToArray(); Destination = $match; Files = $files }
 }
 
+# ------------------------------------------------------------------
+# Filing into the synced library (one copy: the file lives in SharePoint, OneDrive shows it locally)
+# ------------------------------------------------------------------
+#
+# Why: AutoSave and version history only work for files stored in OneDrive/SharePoint. Uploading a COPY (and
+# leaving the original on the desktop) creates two files that drift apart. So, wherever possible, files are
+# MOVED (or Office "save as") into the client's folder inside the OneDrive-synced Sagamore library. OneDrive
+# uploads them; they inherit that folder's permissions; Teams shows them in the channel's Client Files tab.
+
+function Resolve-SagamoreLocalFolder {
+    <#
+        PURE. Where does library folder <Path> (e.g. 'Clients/Meridian-Group/Invoices') live on THIS PC?
+        Libraries: the Libraries list from Get-SagamoreOneDriveFacts: @{ Url = <SharePoint URL>; MountPoint = <local> }.
+        The sync app can sync the whole library (Url = .../Shared Documents) or, with "Add shortcut to My files"
+        or a folder sync, only a subfolder (Url = .../Shared Documents/Clients). The most specific mapping that
+        contains <Path> wins. Returns the local folder path (it may not exist yet), or $null if <Path> is not
+        under anything synced here.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Config, [AllowEmptyCollection()][object[]]$Libraries = @(), [Parameter(Mandatory)][string]$Path)
+
+    $rel = ConvertTo-SagamorePath $Path
+    $base = ((Get-SagamoreSiteUrl -Config $Config).TrimEnd('/') + '/' + [string]$Config.site.library).ToLower()
+    $target = ($base + $(if ($rel) { "/$rel" } else { '' })).ToLower()
+
+    # Pick the most specific synced URL that is the library itself or a folder inside it, and contains <Path>.
+    $best = $null; $bestUrl = ''
+    foreach ($l in $Libraries) {
+        if (-not $l.MountPoint) { continue }
+        $u = [uri]::UnescapeDataString([string]$l.Url).TrimEnd('/').ToLower()
+        $inLibrary = $u -eq $base -or $u.StartsWith("$base/")
+        $containsTarget = $target -eq $u -or $target.StartsWith("$u/")
+        if ($inLibrary -and $containsTarget -and $u.Length -gt $bestUrl.Length) { $best = $l; $bestUrl = $u }
+    }
+    if (-not $best) { return $null }
+
+    # e.g. synced URL = .../Shared Documents/Clients, Path = Clients/Meridian-Group/Invoices
+    #   -> synced folder covers 'clients', so the part to add below MountPoint is 'Meridian-Group/Invoices'.
+    # Taken from <Path> (config spelling); only its length is matched against the lower-cased URL.
+    $coveredLen = if ($bestUrl -eq $base) { 0 } else { $bestUrl.Length - $base.Length - 1 }
+    $below = $rel.Substring([math]::Min($coveredLen, $rel.Length)).TrimStart('/')
+    $local = $best.MountPoint
+    # [IO.Path]::Combine, not Join-Path: Join-Path insists the drive exists, which fails for paths that are not
+    # on this machine (and in tests on other operating systems).
+    foreach ($part in @($below.Split('/') | Where-Object { $_ })) { $local = [IO.Path]::Combine($local, $part) }
+    return $local
+}
+
+function Get-SagamoreFolderAudience {
+    <#
+        PURE. Who can open files in library folder <Path>, according to the config.
+        Permissions are set on folders and files inherit them, so the answer is the access map of <Path> itself,
+        or of its nearest ancestor that has one (a folder with its own map does NOT add to its parent's: the
+        installer breaks inheritance there). Owner/Member/Support expand to the people with that role.
+        Installer admins (site.adminUpns) always have Full Control.
+          @{ From = 'Clients/Meridian-Group' or $null; Entries = @( @{ Name; Upn; Level; Via } ) }   strongest first
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Config, [Parameter(Mandatory)][string]$Path)
+
+    $plan = @(Get-SagamoreFolderPlan -Config $Config)
+    $cur = ConvertTo-SagamorePath $Path; $src = $null
+    while ($cur) {
+        $e = $plan | Where-Object { $_.Path -ieq $cur } | Select-Object -First 1
+        if ($e -and $e.Access) { $src = $e; break }
+        $cur = if ($cur.Contains('/')) { $cur.Substring(0, $cur.LastIndexOf('/')) } else { '' }
+    }
+    $rank = @{ 'Full Control' = 4; 'Edit' = 3; 'Add Only' = 2; 'Read' = 1 }
+    $byUpn = [ordered]@{}
+    $add = {
+        param($upn, $name, $level, $via)
+        $k = ([string]$upn).ToLower()
+        if (-not $byUpn.Contains($k) -or $rank[$level] -gt $rank[$byUpn[$k].Level]) {
+            $byUpn[$k] = @{ Name = $name; Upn = $upn; Level = $level; Via = $via }
+        }
+    }
+    if ($src) {
+        foreach ($key in $src.Access.Keys) {
+            $level = [string]$src.Access[$key]
+            if ($key -in @('Owner', 'Member', 'Support')) {
+                foreach ($p in @($Config.people | Where-Object { $_.role -eq $key })) { & $add $p.upn ([string](Get-OrDefault $p 'displayName' $p.upn)) $level "$key group" }
+            } else {
+                $p = @($Config.people | Where-Object { $_.upn -ieq $key }) | Select-Object -First 1
+                & $add $key $(if ($p) { [string](Get-OrDefault $p 'displayName' $key) } else { $key }) $level 'invited'
+            }
+        }
+    }
+    foreach ($a in @(Get-OrDefault $Config.site 'adminUpns' @())) { & $add $a $a 'Full Control' 'installer admin' }
+    $entries = @($byUpn.Values | Sort-Object @{ e = { $rank[$_.Level] }; Descending = $true }, @{ e = { $_.Name } })
+    return @{ From = $(if ($src) { $src.Path } else { $null }); Entries = $entries }
+}
+
+function Get-SagamoreClientTerms {
+    <#
+        PURE. The words that identify each client in a file's name or text, from the client names in config:
+          'Meridian-Group' -> 'Meridian-Group', 'Meridian Group', 'MeridianGroup', and 'Meridian'
+        The first word is used on its own only if it is at least 5 letters and no other client starts with it
+        (so 'Hartwell' counts, but a short or shared word like 'Blue' or 'Group' does not).
+        Returns @{ <client name> = [string[]] terms }.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Config)
+    $names = @($Config.clients | ForEach-Object { [string]$_.name })
+    $first = @{}
+    foreach ($n in $names) { $w = ($n -split '[-_\s]+')[0].ToLower(); $first[$w] = 1 + [int]$first[$w] }
+    $terms = [ordered]@{}
+    foreach ($n in $names) {
+        $words = @($n -split '[-_\s]+' | Where-Object { $_ })
+        $t = [System.Collections.Generic.List[string]]::new()
+        foreach ($v in @($n, ($words -join ' '), ($words -join ''))) { if ($v -and -not $t.Contains($v)) { $t.Add($v) } }
+        $w0 = $words[0]
+        if ($words.Count -gt 1 -and $w0.Length -ge 5 -and $first[$w0.ToLower()] -eq 1) { $t.Add($w0) }
+        $terms[$n] = $t.ToArray()
+    }
+    return $terms
+}
+
+function Find-SagamoreClientMentions {
+    <#
+        PURE. How often each client is mentioned in <Text>: whole words only, any case.
+        Returns @{ <client> = <count> } for clients mentioned at least once.
+        A client's terms overlap (e.g. 'Meridian Group' also contains 'Meridian'), so only the best-matching
+        term per client is counted, not the sum.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Config, [AllowEmptyString()][string]$Text)
+    $out = @{}
+    if (-not $Text) { return $out }
+    $terms = Get-SagamoreClientTerms -Config $Config
+    foreach ($client in $terms.Keys) {
+        $best = 0
+        foreach ($term in $terms[$client]) {
+            # \b does not work next to '-', so use explicit "not a letter or digit" boundaries.
+            $rx = '(?<![\p{L}\p{N}])' + [regex]::Escape($term) + '(?![\p{L}\p{N}])'
+            $n = [regex]::Matches($Text, $rx, 'IgnoreCase').Count
+            if ($n -gt $best) { $best = $n }
+        }
+        if ($best -gt 0) { $out[$client] = $best }
+    }
+    return $out
+}
+
+function Test-SagamoreFilingCheck {
+    <#
+        PURE. Before filing a file under <Client>: does its name or text point at a DIFFERENT client?
+          Status 'warn'    - another client is mentioned (whether or not the chosen one is too)
+                 'ok'      - only the chosen client is mentioned
+                 'unknown' - no client is mentioned, or the text could not be read (TextRead = $false)
+          Message - one plain sentence for the confirmation dialog
+          Others  - @( @{ Client; Count } ) other clients mentioned, most first
+        This is a safety net, not proof: a file can be right for a client and still mention another one
+        (a comparison, an introduction), so 'warn' asks for a second confirmation rather than blocking.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Client,
+        [string]$FileName = '',
+        [AllowEmptyString()][string]$Text = '',
+        [bool]$TextRead = $true
+    )
+    $m = Find-SagamoreClientMentions -Config $Config -Text ($FileName + "`n" + $Text)
+    $chosen = [int]$m[$Client]
+    $others = @($m.Keys | Where-Object { $_ -ne $Client } | ForEach-Object { @{ Client = $_; Count = $m[$_] } } | Sort-Object { -$_.Count })
+    if ($others.Count) {
+        $list = ($others | ForEach-Object { "$($_.Client) ($($_.Count)x)" }) -join ', '
+        $msg = if ($chosen) { "It mentions $list as well as $Client ($($chosen)x). Make sure it belongs to $Client." }
+               else { "It mentions $list but never $Client. It may belong to another client." }
+        return @{ Status = 'warn'; Message = $msg; Others = $others; Chosen = $chosen }
+    }
+    if ($chosen) { return @{ Status = 'ok'; Message = "It mentions $Client and no other client."; Others = @(); Chosen = $chosen } }
+    $why = if ($TextRead) { 'It does not mention any client by name.' } else { 'Its contents could not be read (only the file name was checked).' }
+    return @{ Status = 'unknown'; Message = $why; Others = @(); Chosen = 0 }
+}
+
+function Get-SagamoreFileText {
+    <#
+        Reads the searchable text of a file for the filing check. Changes nothing.
+          Word/Excel/PowerPoint (.docx .docm .xlsx .xlsm .pptx .pptm): text from the XML inside the file
+          plain text (.txt .csv .md .eml .json .xml .htm .html .rtf): the file itself
+          anything else (PDF, images, old .doc/.xls): not read -> Read = $false
+        Returns @{ Text; Read }. Stops after ~2 MB of text: plenty to recognise a client, cheap on big files.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $max = 2MB
+    $ext = [IO.Path]::GetExtension($Path).ToLower()
+    $zipParts = @{
+        '.docx' = '^word/(document|header\d*|footer\d*)\.xml$'; '.docm' = '^word/(document|header\d*|footer\d*)\.xml$'
+        '.xlsx' = '^xl/(sharedStrings|worksheets/sheet\d+)\.xml$'; '.xlsm' = '^xl/(sharedStrings|worksheets/sheet\d+)\.xml$'
+        '.pptx' = '^ppt/(slides/slide\d+|notesSlides/notesSlide\d+)\.xml$'; '.pptm' = '^ppt/(slides/slide\d+|notesSlides/notesSlide\d+)\.xml$'
+    }
+    try {
+        if ($zipParts.ContainsKey($ext)) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $sb = [Text.StringBuilder]::new()
+            $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+            try {
+                foreach ($entry in $zip.Entries | Where-Object { $_.FullName -match $zipParts[$ext] -or $_.FullName -eq 'docProps/core.xml' }) {
+                    $r = [IO.StreamReader]::new($entry.Open())
+                    try { $xml = $r.ReadToEnd() } finally { $r.Dispose() }
+                    # Tags become spaces so words in neighbouring cells/runs do not run together.
+                    [void]$sb.Append([Net.WebUtility]::HtmlDecode(($xml -replace '<[^>]+>', ' '))).Append(' ')
+                    if ($sb.Length -gt $max) { break }
+                }
+            } finally { $zip.Dispose() }
+            return @{ Text = $sb.ToString(); Read = $true }
+        }
+        if ($ext -in @('.txt', '.csv', '.md', '.eml', '.json', '.xml', '.htm', '.html', '.rtf')) {
+            $fs = [IO.File]::OpenRead($Path)
+            try {
+                $buf = [byte[]]::new([math]::Min($fs.Length, $max)); [void]$fs.Read($buf, 0, $buf.Length)
+            } finally { $fs.Dispose() }
+            return @{ Text = [Text.Encoding]::UTF8.GetString($buf); Read = $true }
+        }
+    } catch {
+        return @{ Text = ''; Read = $false }   # damaged or password-protected: fall back to the file name
+    }
+    return @{ Text = ''; Read = $false }
+}
+
+function Get-SagamoreFreeName {
+    <# PURE apart from Test-Path. 'Report.xlsx' -> 'Report (2).xlsx', 'Report (3).xlsx'... first name not taken in <Folder>. #>
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Name)
+    $base = [IO.Path]::GetFileNameWithoutExtension($Name); $ext = [IO.Path]::GetExtension($Name)
+    $candidate = $Name
+    for ($n = 2; Test-Path -LiteralPath (Join-Path $Folder $candidate); $n++) { $candidate = "$base ($n)$ext" }
+    return $candidate
+}
+
+function Move-SagamoreFileToFolder {
+    <#
+        Moves (or copies) one file into a folder, normally a client folder inside the synced library.
+          -OnConflict Fail     : a same-named file there -> nothing happens, returns @{ Moved = $false; Reason }
+          -OnConflict KeepBoth : the file is renamed 'Name (2).ext' and both are kept
+        Never overwrites: replacing a file in a client folder would keep that file's own sharing settings, which
+        only a signed-in upload (Send-SagamoreDrop.ps1 with Replace) can reset.
+        Returns @{ Moved; Path; Reason }.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Folder,
+        [ValidateSet('Move', 'Copy')][string]$Mode = 'Move',
+        [ValidateSet('Fail', 'KeepBoth')][string]$OnConflict = 'Fail'
+    )
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { return @{ Moved = $false; Path = $null; Reason = 'The file is not there any more.' } }
+    $name = Split-Path $Source -Leaf
+    if (Test-Path -LiteralPath (Join-Path $Folder $name)) {
+        if ($OnConflict -eq 'Fail') { return @{ Moved = $false; Path = (Join-Path $Folder $name); Reason = "A file called '$name' is already in that folder." } }
+        $name = Get-SagamoreFreeName -Folder $Folder -Name $name
+    }
+    $dest = Join-Path $Folder $name
+    if ($PSCmdlet.ShouldProcess($Source, "$Mode to $dest")) {
+        New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+        if ($Mode -eq 'Move') { Move-Item -LiteralPath $Source -Destination $dest } else { Copy-Item -LiteralPath $Source -Destination $dest }
+    }
+    return @{ Moved = $true; Path = $dest; Reason = '' }
+}
+
 Export-ModuleMember -Function *-Sagamore*

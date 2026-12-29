@@ -267,3 +267,156 @@ Describe 'Send-SagamoreDrop.ps1 -PlanOnly' {
         Join-Path $D 'Invoice 104.pdf' | Should -Exist
     }
 }
+
+Describe 'Filing into the synced library' {
+    BeforeAll {
+        $script:Lib = 'https://sagamorealliance.sharepoint.com/sites/SagamoreAlliance/Shared%20Documents'
+        # Builds a minimal Office file (a zip with one XML part) so the text reader is tested on real archives.
+        function script:New-OfficeFile([string]$Path, [string]$Part, [string]$Xml) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
+            try {
+                $w = [IO.StreamWriter]::new($zip.CreateEntry($Part).Open())
+                try { $w.Write($Xml) } finally { $w.Dispose() }
+            } finally { $zip.Dispose() }
+        }
+    }
+
+    Context 'Resolve-SagamoreLocalFolder' {
+        It 'maps a folder under a whole-library sync' {
+            $l = @(@{ Url = $Lib; MountPoint = 'C:\Sag' })
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries $l -Path 'Clients/Meridian-Group/Invoices' |
+                Should -Be ([IO.Path]::Combine('C:\Sag', 'Clients', 'Meridian-Group', 'Invoices'))
+        }
+
+        It 'prefers the most specific sync (a shortcut to one client folder)' {
+            $l = @(@{ Url = $Lib; MountPoint = 'C:\Sag' }, @{ Url = "$Lib/Clients/Meridian-Group"; MountPoint = 'C:\Mer' })
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries $l -Path 'Clients/Meridian-Group/Invoices' | Should -Be ([IO.Path]::Combine('C:\Mer', 'Invoices'))
+        }
+
+        It 'matches regardless of case and URL encoding' {
+            $l = @(@{ Url = 'https://SAGAMOREALLIANCE.sharepoint.com/sites/sagamorealliance/shared documents/clients/'; MountPoint = 'C:\C' })
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries $l -Path 'Clients/Hartwell-Inc' | Should -Be ([IO.Path]::Combine('C:\C', 'Hartwell-Inc'))
+        }
+
+        It 'returns nothing when the folder is not synced on this PC' {
+            $l = @(@{ Url = "$Lib/Clients/Meridian-Group"; MountPoint = 'C:\Mer' })
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries $l -Path 'Clients/Hartwell-Inc' | Should -BeNullOrEmpty
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries @() -Path 'Clients/Hartwell-Inc' | Should -BeNullOrEmpty
+        }
+
+        It 'ignores syncs of other sites, even ones whose URL starts the same' {
+            $l = @(@{ Url = 'https://sagamorealliance.sharepoint.com/sites/SagamoreAlliance-Old/Shared Documents'; MountPoint = 'C:\Old' })
+            Resolve-SagamoreLocalFolder -Config (New-Cfg) -Libraries $l -Path 'Clients/Hartwell-Inc' | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Get-SagamoreFolderAudience' {
+        It 'uses the client folder''s own access for an inheriting subfolder, expanding roles to people' {
+            $a = Get-SagamoreFolderAudience -Config (New-Cfg) -Path 'Clients/Meridian-Group/Project-BrandRefresh'
+            $a.From | Should -Be 'Clients/Meridian-Group'
+            $upns = @($a.Entries | ForEach-Object Upn)
+            $upns | Should -Contain 'jacquelin@sagamorealliance.com'
+            $upns | Should -Not -Contain 'laci@sagamorealliance.com'          # Hartwell only
+            ($a.Entries | Where-Object Upn -eq 'jacquelin@sagamorealliance.com').Level | Should -Be 'Edit'
+            $a.Entries[0].Level | Should -Be 'Full Control'                      # strongest first
+        }
+
+        It 'keeps a locked Invoices folder to Owners and installer admins' {
+            $a = Get-SagamoreFolderAudience -Config (New-Cfg) -Path 'Clients/Meridian-Group/Invoices'
+            $a.From | Should -Be 'Clients/Meridian-Group/Invoices'
+            @($a.Entries | Where-Object Level -ne 'Full Control').Count | Should -Be 0
+        }
+
+        It 'does not add the parent''s people to a folder with its own access' {
+            # Deliverables adds laci (Add Only) but is a fresh map, not parent + extra
+            $a = Get-SagamoreFolderAudience -Config (New-Cfg) -Path 'Clients/Meridian-Group/Project-BrandRefresh/Deliverables'
+            ($a.Entries | Where-Object Upn -eq 'laci@sagamorealliance.com').Level | Should -Be 'Add Only'
+        }
+    }
+
+    Context 'Client mentions and the filing check' {
+        It 'builds name variants, and uses a first word alone only when it is distinctive' {
+            $t = Get-SagamoreClientTerms -Config (New-Cfg)
+            $t['Meridian-Group'] | Should -Contain 'Meridian Group'
+            $t['Meridian-Group'] | Should -Contain 'Meridian'
+            $c = New-Cfg; $c.clients += @{ name = 'Meridian-Labs'; access = @{ Owner = 'Full Control' } }
+            (Get-SagamoreClientTerms -Config $c)['Meridian-Group'] | Should -Not -Contain 'Meridian'
+        }
+
+        It 'counts whole words only, in any case' {
+            $m = Find-SagamoreClientMentions -Config (New-Cfg) -Text 'HARTWELL inc. ... hartwell-inc; Hartwellson is someone else'
+            $m['Hartwell-Inc'] | Should -Be 2
+        }
+
+        It 'warns when the file points at another client' {
+            $r = Test-SagamoreFilingCheck -Config (New-Cfg) -Client 'Meridian-Group' -FileName 'Hartwell Q3 invoice.xlsx'
+            $r.Status | Should -Be 'warn'
+            $r.Message | Should -Match 'never Meridian-Group'
+            $r.Others[0].Client | Should -Be 'Hartwell-Inc'
+        }
+
+        It 'still warns, more gently, when both clients are mentioned' {
+            $r = Test-SagamoreFilingCheck -Config (New-Cfg) -Client 'Meridian-Group' -Text 'Meridian Group vs Hartwell: Meridian wins'
+            $r.Status | Should -Be 'warn'
+            $r.Message | Should -Match 'as well as Meridian-Group'
+        }
+
+        It 'is ok when only the chosen client is mentioned, and unknown when nobody is' {
+            (Test-SagamoreFilingCheck -Config (New-Cfg) -Client 'Hartwell-Inc' -Text 'Prepared for Hartwell Inc').Status | Should -Be 'ok'
+            (Test-SagamoreFilingCheck -Config (New-Cfg) -Client 'Hartwell-Inc' -Text 'Meeting notes').Status | Should -Be 'unknown'
+            (Test-SagamoreFilingCheck -Config (New-Cfg) -Client 'Hartwell-Inc' -FileName 'scan.pdf' -TextRead $false).Message | Should -Match 'could not be read'
+        }
+    }
+
+    Context 'Get-SagamoreFileText' {
+        BeforeEach { $script:T = Join-Path ([IO.Path]::GetTempPath()) ('sagamore-text-' + [guid]::NewGuid().ToString('n')); New-Item -ItemType Directory $T | Out-Null }
+        AfterEach { Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue }
+
+        It 'reads Word, Excel and PowerPoint text from inside the file' {
+            New-OfficeFile (Join-Path $T 'a.docx') 'word/document.xml' '<w:document><w:t>Statement of work for </w:t><w:t>Hartwell</w:t><w:t>Inc</w:t></w:document>'
+            New-OfficeFile (Join-Path $T 'b.xlsx') 'xl/sharedStrings.xml' '<sst><si><t>Meridian Group &amp; partners</t></si></sst>'
+            New-OfficeFile (Join-Path $T 'c.pptx') 'ppt/slides/slide1.xml' '<p:sld><a:t>Hartwell kickoff</a:t></p:sld>'
+            (Get-SagamoreFileText (Join-Path $T 'a.docx')).Text | Should -Match 'Hartwell\s+Inc'
+            (Get-SagamoreFileText (Join-Path $T 'b.xlsx')).Text | Should -Match 'Meridian Group & partners'
+            (Get-SagamoreFileText (Join-Path $T 'c.pptx')).Read | Should -BeTrue
+        }
+
+        It 'reads plain text, and reports PDFs and damaged files as not read' {
+            'To: billing@meridian' | Set-Content (Join-Path $T 'm.eml')
+            (Get-SagamoreFileText (Join-Path $T 'm.eml')).Text | Should -Match 'meridian'
+            '%PDF-1.7' | Set-Content (Join-Path $T 's.pdf')
+            (Get-SagamoreFileText (Join-Path $T 's.pdf')).Read | Should -BeFalse
+            'not a zip' | Set-Content (Join-Path $T 'broken.docx')
+            (Get-SagamoreFileText (Join-Path $T 'broken.docx')).Read | Should -BeFalse
+        }
+    }
+
+    Context 'Move-SagamoreFileToFolder' {
+        BeforeEach {
+            $script:T = Join-Path ([IO.Path]::GetTempPath()) ('sagamore-mv-' + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory (Join-Path $T 'src'), (Join-Path $T 'dest') | Out-Null
+        }
+        AfterEach { Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue }
+
+        It 'moves the file, leaving a single copy' {
+            $s = Join-Path $T 'src' 'a.pdf'; 'a' | Set-Content $s
+            $r = Move-SagamoreFileToFolder -Source $s -Folder (Join-Path $T 'dest' 'Invoices')
+            $r.Moved | Should -BeTrue
+            $r.Path | Should -Exist
+            $s | Should -Not -Exist
+        }
+
+        It 'never overwrites: refuses by default, or keeps both with a new name' {
+            $d = Join-Path $T 'dest'; 'old' | Set-Content (Join-Path $d 'a.pdf')
+            $s = Join-Path $T 'src' 'a.pdf'; 'new' | Set-Content $s
+            $r = Move-SagamoreFileToFolder -Source $s -Folder $d
+            $r.Moved | Should -BeFalse
+            $r.Reason | Should -Match 'already in that folder'
+            Get-Content (Join-Path $d 'a.pdf') | Should -Be 'old'
+            $r = Move-SagamoreFileToFolder -Source $s -Folder $d -OnConflict KeepBoth
+            $r.Path | Should -Be (Join-Path $d 'a (2).pdf')
+            Get-Content (Join-Path $d 'a.pdf') | Should -Be 'old'
+        }
+    }
+}
