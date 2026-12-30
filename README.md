@@ -243,6 +243,18 @@ shows in the channel's Client Files tab, and AutoSave and version history keep w
 **Set up once** (Windows, as Joe):
 1. Sync the library: dashboard > OneDrive card > **Open library** > **Sync**.
 2. `./scripts/New-SagamoreShortcut.ps1 -Widget` puts **Sagamore Save** on the desktop.
+3. `./scripts/New-SagamoreShortcut.ps1 -Widget -Startup` makes it start quietly in the tray at every logon, so the
+   hotkey always works. To undo, delete **Sagamore Save** from `shell:startup`.
+
+**Always at hand:**
+- **Tray icon** by the clock. Double-click it to show or hide the window. Right-click it for **Show**, **Open
+  dashboard** and **Exit**. Closing or minimising the window only hides it to the tray (a one-time balloon says
+  so). **Exit** really quits.
+- **Hotkey Ctrl+Alt+S**, from any program. It brings the window up with the open Excel workbook's name filled in. To
+  use another key: `Start-SagamoreWidget.ps1 -HotKey 'Ctrl+Shift+F9'` (letters, digits or F1-F24, with Ctrl, Alt or
+  Win). If another program already owns the key, the window and a tray balloon say so, and the tray icon still works.
+- **One copy:** starting it again (desktop shortcut, or a second logon start) shows the running window instead of
+  adding another tray icon.
 
 **Using it:**
 1. Pick the **Client** (type to search) and the **Folder**. The window lists who can open files there (from config)
@@ -268,8 +280,8 @@ shows in the channel's Client Files tab, and AutoSave and version history keep w
 text of Word/Excel/PowerPoint and plain-text files. PDFs and pictures are checked by file name only. It is a
 safety net, not a block: a file can rightly mention another client.
 
-**Not yet:** Word and PowerPoint (Excel only for now), a tray icon and hotkey, and a staff version (staff PCs have
-no config; their list would come from their own synced folder).
+**Not yet:** Word and PowerPoint (Excel only for now), and a staff version (staff PCs have no config; their list
+would come from their own synced folder).
 
 **First-use check (by hand, needs Excel):**
 1. A new, unsaved workbook saves into a client folder, and its AutoSave switch turns on.
@@ -278,6 +290,9 @@ no config; their list would come from their own synced folder).
 4. A file dropped from Downloads moves (it is gone from Downloads) and shows a green tick in File Explorer, then
    appears in Teams.
 5. A same-named file is offered as `Name (2)`.
+6. Ctrl+Alt+S from inside Excel brings the window up with the workbook's name filled in.
+7. Closing the window leaves the tray icon; double-click brings it back; tray > Exit removes the icon.
+8. After a restart (with the `-Startup` shortcut), the tray icon is there and the hotkey works without opening anything.
 
 ## Permission model
 

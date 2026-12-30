@@ -57,7 +57,14 @@ library, never uploaded as a copy, whenever the folder is synced on the PC (Auto
 - Contents check: Test-SagamoreFilingCheck warns when a file mentions another client's name (config client names only;
   no alias field yet -- adding one means validation in BOTH Common.psm1 and plan.js).
 - The WPF/COM parts are not covered by automated tests beyond -SelfTest (window builds) and "Excel not running":
-  README has a hand checklist. Word/PowerPoint, tray icon/hotkey and a staff version are not built.
+  README has a hand checklist. Word/PowerPoint and a staff version are not built.
+- Widget tray icon (WinForms NotifyIcon), global hotkey (C# SagamoreHotKey: RegisterHotKey + HwndSource hook, because a
+  scriptblock cannot be a hook with a ref parameter), single instance (mutex Local\SagamoreSave.Running + event
+  Local\SagamoreSave.Show), runs on Dispatcher.Run() (ShowDialog would end when hidden to the tray).
+  `New-SagamoreShortcut.ps1 -Widget -Startup` starts it in the tray at logon (-Tray).
+- NOT BUILT, user expects it: a guided SETUP STAGE where Joe picks which of his local folders go into Teams, which client
+  each belongs to and who sees it. Today only Import-SagamoreClients.ps1 (command line, uploads COPIES -- conflicts with
+  the one-copy rule) plus the dashboard for access.
 Not done yet:
 1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
 2. Import Joe's existing client folders.

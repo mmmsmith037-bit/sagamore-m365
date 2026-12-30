@@ -38,11 +38,31 @@ Describe 'Running Office apps' {
     }
 }
 
+Describe 'Hotkey text' {
+    BeforeAll { Import-Module (Join-Path $Root 'src' 'Sagamore.Common.psm1') -Force; Import-Module (Join-Path $Root 'src' 'Sagamore.Desktop.psm1') -Force }
+
+    It 'turns hotkey text into Windows modifier and key codes' {
+        $h = ConvertTo-SagamoreHotKey 'Ctrl+Alt+S'
+        $h.Modifiers | Should -Be 3; $h.Key | Should -Be 0x53; $h.Text | Should -Be 'Ctrl+Alt+S'
+        (ConvertTo-SagamoreHotKey 'shift + ctrl + f9').Key | Should -Be 0x78
+        (ConvertTo-SagamoreHotKey 'shift + ctrl + f9').Text | Should -Be 'Ctrl+Shift+F9'
+        (ConvertTo-SagamoreHotKey 'Win+Alt+1').Modifiers | Should -Be 9
+    }
+
+    It 'refuses hotkeys that would fire while typing, or make no sense' {
+        { ConvertTo-SagamoreHotKey 'S' } | Should -Throw '*needs Ctrl, Alt or Win*'
+        { ConvertTo-SagamoreHotKey 'Shift+S' } | Should -Throw '*needs Ctrl, Alt or Win*'
+        { ConvertTo-SagamoreHotKey 'Ctrl+Alt' } | Should -Throw '*has no key*'
+        { ConvertTo-SagamoreHotKey 'Ctrl+S+D' } | Should -Throw '*more than one key*'
+        { ConvertTo-SagamoreHotKey 'Ctrl+Space' } | Should -Throw '*not a key I know*'
+    }
+}
+
 Describe 'Sagamore Save widget' {
     It 'builds its window with every control (without showing it)' -Skip:(-not $IsWindows) {
         $out = & (Get-Process -Id $PID).Path -NoProfile -STA -File (Join-Path $Root 'scripts' 'Start-SagamoreWidget.ps1') -ConfigPath $Example -SelfTest 2>&1 | Out-String
         $LASTEXITCODE | Should -Be 0 -Because $out
-        $out | Should -Match 'SELFTEST OK: 12 controls, 3 destinations'
+        $out | Should -Match 'SELFTEST OK: 12 controls, 3 destinations, hotkey Ctrl\+Alt\+S, helper True'
     }
 
     It 'refuses to run off Windows' -Skip:$IsWindows {

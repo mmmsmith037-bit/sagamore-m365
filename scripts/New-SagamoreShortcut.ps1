@@ -22,6 +22,11 @@
     Make the "Sagamore Save" shortcut instead: the always-on-top save-to-client window
     (scripts/Start-SagamoreWidget.ps1). Run the script twice, once with -Widget, to get both shortcuts.
 
+.PARAMETER Startup
+    With -Widget: put the shortcut in the Windows Startup folder instead of on the desktop, so Sagamore Save starts
+    in the tray at every logon and its hotkey always works. Run it once with -Widget (desktop) and once with
+    -Widget -Startup (logon). To stop it starting with Windows, delete 'Sagamore Save' from shell:startup.
+
 .PARAMETER ConfigPath
     Optional: a config other than config/sagamore.config.json for the shortcut to open.
 
@@ -31,14 +36,16 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$Widget,
+    [switch]$Startup,
     [string]$Name = $(if ($Widget) { 'Sagamore Save' } else { 'Sagamore Dashboard' }),
-    [string]$Folder = [Environment]::GetFolderPath('Desktop'),
+    [string]$Folder = $(if ($Startup) { [Environment]::GetFolderPath('Startup') } else { [Environment]::GetFolderPath('Desktop') }),
     [string]$ConfigPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Desktop shortcuts can only be made on Windows.' }
+if ($Startup -and -not $Widget) { throw '-Startup is for the Sagamore Save widget (use -Widget -Startup). The dashboard starts on demand.' }
 
 $repo   = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $script = Join-Path $repo 'scripts' $(if ($Widget) { 'Start-SagamoreWidget.ps1' } else { 'Start-SagamoreDashboard.ps1' })
@@ -47,7 +54,7 @@ $pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
 if (-not $pwsh) { throw 'PowerShell 7 (pwsh) was not found. Install it with: winget install Microsoft.PowerShell' }
 
 # The widget is a window of its own and needs an STA thread (WPF); the dashboard runs hidden with -Hidden.
-$argsList = if ($Widget) { @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script`"") }
+$argsList = if ($Widget) { @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script`"") + $(if ($Startup) { @('-Tray') } else { @() }) }
             else { @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$script`"", '-Hidden') }
 if ($ConfigPath) { $argsList += @('-ConfigPath', "`"$([IO.Path]::GetFullPath($ConfigPath))`"") }
 $lnk = Join-Path $Folder "$Name.lnk"

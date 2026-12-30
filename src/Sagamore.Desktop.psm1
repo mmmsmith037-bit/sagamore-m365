@@ -625,4 +625,35 @@ function Move-SagamoreFileToFolder {
     return @{ Moved = $true; Path = $dest; Reason = '' }
 }
 
+# ------------------------------------------------------------------
+# Global hotkey text (for the Sagamore Save widget)
+# ------------------------------------------------------------------
+
+function ConvertTo-SagamoreHotKey {
+    <#
+        PURE. 'Ctrl+Alt+S' -> @{ Modifiers = 3; Key = 0x53; Text = 'Ctrl+Alt+S' } for Windows' RegisterHotKey.
+        Modifiers: Alt=1, Ctrl=2, Shift=4, Win=8. Keys: A-Z, 0-9, F1-F24.
+        At least one of Ctrl/Alt/Win is required, so a plain letter can never be stolen from normal typing.
+        Throws a plain-English error for anything else.
+    #>
+    param([Parameter(Mandatory)][string]$Text)
+    $mods = 0; $key = $null; $parts = @($Text -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($p in $parts) {
+        switch -Regex ($p.ToLower()) {
+            '^(ctrl|control)$' { $mods = $mods -bor 2; continue }
+            '^alt$'            { $mods = $mods -bor 1; continue }
+            '^shift$'          { $mods = $mods -bor 4; continue }
+            '^(win|windows)$'  { $mods = $mods -bor 8; continue }
+            '^[a-z0-9]$'       { if ($null -ne $key) { throw "Hotkey '$Text' has more than one key." }; $key = [int][char]$p.ToUpper(); continue }
+            '^f([1-9]|1[0-9]|2[0-4])$' { if ($null -ne $key) { throw "Hotkey '$Text' has more than one key." }; $key = 0x6F + [int]$Matches[1]; continue }
+            default            { throw "Hotkey '$Text': '$p' is not a key I know (use letters, digits or F1-F24 with Ctrl/Alt/Shift/Win)." }
+        }
+    }
+    if ($null -eq $key) { throw "Hotkey '$Text' has no key (e.g. Ctrl+Alt+S)." }
+    if (-not ($mods -band (1 -bor 2 -bor 8))) { throw "Hotkey '$Text' needs Ctrl, Alt or Win, or it would fire while typing." }
+    $names = @(); if ($mods -band 2) { $names += 'Ctrl' }; if ($mods -band 1) { $names += 'Alt' }; if ($mods -band 4) { $names += 'Shift' }; if ($mods -band 8) { $names += 'Win' }
+    $keyName = if ($key -ge 0x70) { "F$($key - 0x6F)" } else { [string][char]$key }
+    return @{ Modifiers = $mods; Key = $key; Text = (($names + $keyName) -join '+') }
+}
+
 Export-ModuleMember -Function *-Sagamore*

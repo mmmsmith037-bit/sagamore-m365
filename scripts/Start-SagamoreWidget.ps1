@@ -22,14 +22,29 @@
       5. "Open folder" - opens that folder in File Explorer.
       Pin - keep the window on top of other windows (on by default).
 
+    Always at hand:
+      - Tray icon (by the clock): double-click shows/hides the window. Right-click: Show, Open dashboard, Exit.
+        Closing or minimising the window only hides it to the tray; Exit (tray menu) really quits.
+      - Global hotkey, Ctrl+Alt+S by default (-HotKey to change): brings the window up from any program with the
+        open Excel workbook's name filled in. If another program already owns that key, the window says so.
+      - One copy only: starting it again shows the running one instead of adding a second tray icon.
+      - Start with Windows: ./scripts/New-SagamoreShortcut.ps1 -Widget -Startup  (starts in the tray, -Tray).
+
     Never overwrites: if the name is taken, it offers "Name (2)" or cancel. Every save/move is added to
     logs/drop-history.csv, like the drop folder's sends.
 
 .PARAMETER LibraryMountPoint
     Treat this folder as the synced root of the Sagamore library instead of reading OneDrive's own records.
 
+.PARAMETER HotKey
+    Global hotkey that brings the window up, e.g. 'Ctrl+Alt+S' (default), 'Ctrl+Shift+F9', 'Win+Alt+S'.
+
+.PARAMETER Tray
+    Start hidden in the tray (used by the start-with-Windows shortcut). The hotkey or the tray icon shows it.
+
 .PARAMETER SelfTest
-    Build the window and check every control exists, without showing it. Used by the tests.
+    Build the window, the tray icon and the hotkey helper and check every control exists, without showing
+    anything or registering the hotkey. Used by the tests.
 
 .EXAMPLE
     ./scripts/Start-SagamoreWidget.ps1
@@ -40,6 +55,8 @@ param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot '..' 'config' 'sagamore.config.json'),
     [string]$LogDirectory = (Join-Path $PSScriptRoot '..' 'logs'),
     [string]$LibraryMountPoint,
+    [string]$HotKey = 'Ctrl+Alt+S',
+    [switch]$Tray,
     [switch]$SelfTest
 )
 
@@ -59,7 +76,56 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Common.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Desktop.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Office.psm1') -Force
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+
+$hk = ConvertTo-SagamoreHotKey -Text $HotKey    # throws a plain-English error for a bad -HotKey
+
+# ------------------------------------------------------------------
+# One copy per Windows user. A second start just asks the running one to show itself, then exits.
+#   Mutex      Local\SagamoreSave.Running : held while the widget runs
+#   Event      Local\SagamoreSave.Show    : set by a second start; the running one polls it (every 0.5 s)
+# ------------------------------------------------------------------
+$showSignal = [Threading.EventWaitHandle]::new($false, 'AutoReset', 'Local\SagamoreSave.Show')
+$created = $false
+$script:Running = if ($SelfTest) { $null } else { [Threading.Mutex]::new($true, 'Local\SagamoreSave.Running', [ref]$created) }
+if (-not $SelfTest -and -not $created) {
+    [void]$showSignal.Set()
+    exit 0
+}
+
+# Global hotkey helper. RegisterHotKey delivers WM_HOTKEY to a window; this hooks the widget's window and
+# raises a .NET event that PowerShell handles on the UI thread. (A PowerShell scriptblock cannot be the
+# window hook itself: the hook has a 'ref bool handled' parameter.)
+if (-not ('SagamoreHotKey' -as [type])) {
+    $refs = @([Windows.Interop.HwndSource].Assembly.Location, [Windows.Threading.Dispatcher].Assembly.Location,
+              [System.ComponentModel.Component].Assembly.Location)
+    Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+public sealed class SagamoreHotKey : IDisposable {
+    [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    const int WM_HOTKEY = 0x0312, Id = 0x5A65;
+    const uint MOD_NOREPEAT = 0x4000;   // holding the keys down fires once, not repeatedly
+    readonly HwndSource _src;
+    public event EventHandler Pressed;
+    public bool Registered { get; private set; }
+    public int Error { get; private set; }
+    public SagamoreHotKey(IntPtr hwnd, uint modifiers, uint key) {
+        _src = HwndSource.FromHwnd(hwnd);
+        _src.AddHook(Hook);
+        Registered = RegisterHotKey(hwnd, Id, modifiers | MOD_NOREPEAT, key);
+        if (!Registered) Error = Marshal.GetLastWin32Error();   // 1409 = already taken by another program
+    }
+    IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
+        if (msg == WM_HOTKEY && w.ToInt32() == Id) { handled = true; var p = Pressed; if (p != null) p(this, EventArgs.Empty); }
+        return IntPtr.Zero;
+    }
+    public void Dispose() { if (Registered) UnregisterHotKey(_src.Handle, Id); _src.RemoveHook(Hook); }
+}
+'@
+}
 
 function Show-Box([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') {
     # Owned by the widget so the box appears on top of it, not behind other windows.
@@ -135,7 +201,10 @@ foreach ($n in 'Pin', 'Client', 'Folder', 'Audience', 'Where', 'FileName', 'Save
     if (-not $ui[$n]) { throw "Widget layout is missing control '$n'." }
 }
 if ($SelfTest) {
-    Write-Output "SELFTEST OK: $($ui.Count) controls, $($dests.Count) destinations"
+    # Tray icon and hotkey helper can be built without showing anything; the hotkey itself is not registered.
+    $ni = [Windows.Forms.NotifyIcon]::new(); $ni.Dispose()
+    $null = [Windows.Interop.WindowInteropHelper]::new($script:Win).EnsureHandle()
+    Write-Output "SELFTEST OK: $($ui.Count) controls, $($dests.Count) destinations, hotkey $($hk.Text), helper $([bool]('SagamoreHotKey' -as [type]))"
     exit 0
 }
 
@@ -338,4 +407,76 @@ $ui.Drop.Add_Drop({
 
 Update-View
 Set-Status $(if ($script:Libraries.Count) { 'Pick a client.' } else { 'The Sagamore library is not synced to this PC yet (dashboard > OneDrive card > Open library > Sync).' }) $(if ($script:Libraries.Count) { 'info' } else { 'warn' })
-[void]$script:Win.ShowDialog()
+
+# ------------------------------------------------------------------
+# Tray icon, hotkey, and staying alive while hidden
+# ------------------------------------------------------------------
+function Show-Widget {
+    # Fill the name from Excel each time it is called up (that is what the hotkey is for).
+    $info = Get-SagamoreExcelWorkbook
+    if (-not $info.Error) { $ui.FileName.Text = $info.BaseName }
+    $script:Win.Show()
+    if ($script:Win.WindowState -eq 'Minimized') { $script:Win.WindowState = 'Normal' }
+    $script:Win.Topmost = $true; [void]$script:Win.Activate(); $script:Win.Topmost = [bool]$ui.Pin.IsChecked
+    [void]$ui.Client.Focus()
+}
+function Hide-Widget([switch]$Explain) {
+    $script:Win.Hide()
+    if ($Explain -and -not $script:Explained) {
+        $script:Explained = $true
+        $tray.ShowBalloonTip(4000, 'Sagamore Save is still running', "Bring it back with $($hk.Text), or double-click this icon. Exit from the icon's menu.", 'Info')
+    }
+}
+$script:Quitting = $false
+function Exit-Widget {
+    $script:Quitting = $true
+    if ($script:HotKeyHelper) { $script:HotKeyHelper.Dispose() }
+    $tray.Visible = $false; $tray.Dispose()
+    $script:Win.Close()
+    if ($script:Running) { $script:Running.ReleaseMutex(); $script:Running.Dispose() }
+    [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
+}
+
+$tray = [Windows.Forms.NotifyIcon]::new()
+$tray.Icon = [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path)
+$tray.Text = "Sagamore Save ($($hk.Text))"
+$menu = [Windows.Forms.ContextMenuStrip]::new()
+[void]$menu.Items.Add('Show Sagamore Save', $null, { Show-Widget })
+[void]$menu.Items.Add('Open dashboard', $null, {
+    # Starts it hidden, or reopens the running one (the dashboard handles that itself).
+    Start-Process (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'Start-SagamoreDashboard.ps1')`"", '-Hidden') -WindowStyle Hidden
+})
+[void]$menu.Items.Add('-')
+[void]$menu.Items.Add('Exit', $null, { Exit-Widget })
+$tray.ContextMenuStrip = $menu
+$tray.Add_MouseDoubleClick({ if ($script:Win.IsVisible) { Hide-Widget } else { Show-Widget } })
+$tray.Visible = $true
+
+# Close (X) and minimise hide to the tray; only Exit quits.
+$script:Win.Add_Closing({ param($src, $e) if (-not $script:Quitting) { $e.Cancel = $true; Hide-Widget -Explain } })
+$script:Win.Add_StateChanged({ if ($script:Win.WindowState -eq 'Minimized') { $script:Win.WindowState = 'Normal'; Hide-Widget -Explain } })
+
+# The hotkey needs the window's handle, which exists before the window is ever shown.
+$hwnd = [Windows.Interop.WindowInteropHelper]::new($script:Win).EnsureHandle()
+$script:HotKeyHelper = [SagamoreHotKey]::new($hwnd, [uint32]$hk.Modifiers, [uint32]$hk.Key)
+if ($script:HotKeyHelper.Registered) {
+    $script:HotKeyHelper.add_Pressed({ Show-Widget })
+} else {
+    $why = if ($script:HotKeyHelper.Error -eq 1409) { 'another program already uses it' } else { "Windows error $($script:HotKeyHelper.Error)" }
+    Set-Status "The hotkey $($hk.Text) could not be set up ($why). Use the tray icon, or start with -HotKey, e.g. Ctrl+Shift+F9." 'warn'
+    $tray.ShowBalloonTip(6000, 'Sagamore Save', "Hotkey $($hk.Text) is not available ($why). Use the tray icon instead.", 'Warning')
+}
+
+# A second start of the widget sets this signal: show ourselves.
+$poll = [Windows.Threading.DispatcherTimer]::new()
+$poll.Interval = [TimeSpan]::FromMilliseconds(500)
+$poll.Add_Tick({ if ($showSignal.WaitOne(0)) { Show-Widget } })
+$poll.Start()
+
+if ($Tray) {
+    $tray.ShowBalloonTip(3000, 'Sagamore Save', "Ready. Press $($hk.Text) to save to a client.", 'Info')
+} else {
+    Show-Widget
+}
+# Runs until Exit-Widget. (Not ShowDialog: that would end as soon as the window is hidden to the tray.)
+[Windows.Threading.Dispatcher]::Run()
