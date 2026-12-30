@@ -12,7 +12,16 @@
         { "destination": "Clients/Meridian-Group/Invoices", "files": ["Invoice-104.pdf"],
           "overwrite": false, "acknowledged": true }
 
-    Order of operations, per run:
+    Two ways of delivering, chosen per run:
+
+      MOVE (preferred, no sign-in): when the destination folder is synced to this PC by OneDrive, each file is
+        MOVED into that local folder. OneDrive uploads it, it inherits the folder's permissions, and it keeps
+        AutoSave and version history from then on. There is only one copy, so the user never ends up editing a
+        stale duplicate. Same-named files are skipped (never overwritten).
+      UPLOAD (fallback): when the folder is not synced here, or "overwrite" is asked for (resetting a replaced
+        file's own sharing needs a signed-in call), the steps below run.
+
+    Order of operations for UPLOAD:
       1. Re-validate the request against the config and the drop folder (trusts nothing it is handed).
       2. Sign in (same app registration and browser sign-in as the installer).
       3. Pre-flight: the destination folder must exist, and the folder it inherits its permissions from must
@@ -30,7 +39,15 @@
     Exit code: 0 = everything sent, 1 = some files failed or were skipped, 2 = bad request / pre-flight refused.
 
 .PARAMETER PlanOnly
-    Offline: validate the request and print what would happen. No sign-in, nothing uploaded or moved.
+    Offline: validate the request and print what would happen (including MOVE or UPLOAD). No sign-in, nothing
+    uploaded or moved.
+
+.PARAMETER LibraryMountPoint
+    Treat this local folder as the OneDrive-synced root of the Sagamore library instead of reading OneDrive's
+    own records. For tests, and for a library synced somewhere OneDrive does not record.
+
+.PARAMETER NoMove
+    Always UPLOAD (sign in), even when the folder is synced here.
 
 .EXAMPLE
     ./scripts/Send-SagamoreDrop.ps1 -RequestPath logs/drop-request-20261116-101500.json
@@ -41,6 +58,8 @@ param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot '..' 'config' 'sagamore.config.json'),
     [string]$DropFolder,
     [string]$LogDirectory = (Join-Path $PSScriptRoot '..' 'logs'),
+    [string]$LibraryMountPoint,
+    [switch]$NoMove,
     [switch]$PlanOnly
 )
 
@@ -58,7 +77,8 @@ $DropFolder = [IO.Path]::GetFullPath($DropFolder)
 # 1. Validate (offline)
 # ------------------------------------------------------------------
 $cfg = Read-SagamoreConfig -Path $ConfigPath
-$problems = @(Test-SagamoreConfig -Config $cfg -AllowPlaceholderClientId:$PlanOnly)
+# The app id is only needed to UPLOAD; MOVE never signs in. So a placeholder id is checked later, per mode.
+$problems = @(Test-SagamoreConfig -Config $cfg -AllowPlaceholderClientId)
 if ($problems.Count) { $problems | ForEach-Object { Write-SagamoreLog $_ -Level ERROR }; exit 2 }
 
 try { $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json -AsHashtable }
@@ -87,6 +107,23 @@ while ($cur) {
 $sourceLabel = if ($source) { $source.Path } else { 'the library root' }
 $sourceWho   = if ($source) { ($source.Access.Keys | ForEach-Object { "$_ ($($source.Access[$_]))" }) -join ', ' } else { 'library defaults' }
 
+# ------------------------------------------------------------------
+# MOVE or UPLOAD?
+# ------------------------------------------------------------------
+$libraries = if ($LibraryMountPoint) {
+    @(@{ Url = (Get-SagamoreSiteUrl -Config $cfg) + '/' + $lib; MountPoint = [IO.Path]::GetFullPath($LibraryMountPoint) })
+} else { @((Get-SagamoreOneDriveFacts).Libraries) }
+$localFolder = Resolve-SagamoreLocalFolder -Config $cfg -Libraries $libraries -Path $dest
+$mode = if ($NoMove) { 'UPLOAD' }
+        elseif ($overwrite) { 'UPLOAD' }                       # only a signed-in upload can reset a replaced file's sharing
+        elseif ($localFolder -and (Test-Path -LiteralPath $localFolder -PathType Container)) { 'MOVE' }
+        else { 'UPLOAD' }
+$modeWhy = if ($mode -eq 'MOVE') { "into the synced folder $localFolder (OneDrive uploads it; no sign-in)" }
+           elseif ($NoMove)       { 'requested (-NoMove)' }
+           elseif ($overwrite)    { 'Replace was ticked, which needs a signed-in upload' }
+           elseif (-not $localFolder) { 'this folder is not synced to this PC' }
+           else                   { "the synced folder $localFolder is not on this PC yet" }
+
 Write-SagamoreLog ('=' * 60)
 Write-SagamoreLog '  Sagamore drop folder upload'
 Write-SagamoreLog "  Channel:     $($channel.Channel) ($($channel.Type.ToLower()))"
@@ -94,6 +131,7 @@ Write-SagamoreLog "  Folder:      $dest"
 Write-SagamoreLog "  Permissions: inherited from $sourceLabel -> $sourceWho"
 Write-SagamoreLog "  Files:       $($check.Files.Count)$(if ($overwrite) { ' (replace existing)' })"
 Write-SagamoreLog "  Drop folder: $DropFolder"
+Write-SagamoreLog "  Delivery:    $mode -- $modeWhy"
 Write-SagamoreLog ('=' * 60)
 $check.Files | ForEach-Object { Write-SagamoreLog "  $_" }
 
@@ -103,6 +141,44 @@ if ($PlanOnly) {
     exit 0
 }
 
+$historyPath = Join-Path $LogDirectory 'drop-history.csv'
+$who = [Environment]::UserName
+
+# ------------------------------------------------------------------
+# MOVE: into the synced folder. No sign-in, nothing to clean up afterwards.
+# ------------------------------------------------------------------
+if ($mode -eq 'MOVE') {
+    Write-SagamoreSection 'Moving into the synced library'
+    $rows = foreach ($name in $check.Files) {
+        $src = Join-Path $DropFolder $name
+        $size = (Get-Item -LiteralPath $src).Length
+        $r = Move-SagamoreFileToFolder -Source $src -Folder $localFolder -OnConflict Fail
+        if ($r.Moved) {
+            Write-SagamoreLog "SENT $name -> $($r.Path). OneDrive is uploading it; it inherits from $sourceLabel." -Level SUCCESS
+            $res = 'Sent'; $detail = "moved into synced folder; inherits from $sourceLabel"
+        } else {
+            Write-SagamoreLog "SKIPPED $name -- $($r.Reason) Tick 'Replace files with the same name' to upload it as a new version." -Level WARN
+            $res = 'Skipped'; $detail = $r.Reason
+        }
+        [pscustomobject]@{ Time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); WindowsUser = $who; File = $name; Bytes = $size
+                           Channel = $channel.Channel; Folder = $dest; Result = $res; Detail = $detail }
+    }
+    $rows = @($rows)
+    if ($rows.Count) { $rows | Export-Csv -Path $historyPath -Append -Encoding utf8; Write-SagamoreLog "History: $historyPath" }
+    $sent = @($rows | Where-Object Result -eq 'Sent').Count
+    Write-SagamoreLog ''
+    Write-SagamoreLog "Moved $sent of $($check.Files.Count) file(s) into $($channel.Channel). They appear in Teams once OneDrive has uploaded them (usually within a minute; a green tick in File Explorer means done)." -Level $(if ($sent -lt $check.Files.Count) { 'WARN' } else { 'SUCCESS' })
+    exit ($sent -lt $check.Files.Count ? 1 : 0)
+}
+
+# ------------------------------------------------------------------
+# UPLOAD needs the registered app.
+# ------------------------------------------------------------------
+if ([string]$cfg.tenant.clientId -match '^0{8}-0{4}-0{4}-0{4}-0{12}$') {
+    Write-SagamoreLog 'tenant.clientId is still the placeholder, so files cannot be uploaded. Run ./scripts/Register-SagamoreApp.ps1, or sync the Sagamore library to this PC (then files are moved into it instead, without signing in).' -Level ERROR
+    exit 2
+}
+
 # ------------------------------------------------------------------
 # 2. Sign in + 3. pre-flight
 # ------------------------------------------------------------------
@@ -110,8 +186,6 @@ Assert-SagamoreModules
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Tenant.psm1') -Force
 $siteUrl = Get-SagamoreSiteUrl -Config $cfg
 
-$historyPath = Join-Path $LogDirectory 'drop-history.csv'
-$who = [Environment]::UserName
 $results = [System.Collections.Generic.List[object]]::new()
 function Add-Result([string]$File, [long]$Size, [string]$Result, [string]$Detail) {
     $results.Add([pscustomobject]@{

@@ -49,6 +49,28 @@ write to the app itself (no Application.ReadWrite.All, on purpose).
 - The rehearsal (README 2b) was skipped; the drop folder has not yet been tested against the live site.
 Added 2026-12-28: dashboard can run without a window (`New-SagamoreShortcut.ps1`, `-Hidden`, Stop button, `-IdleMinutes`,
 `logs/dashboard-session.json` so a second start reopens the first). `-NoTypeInformation` removed (no-op since PS 6).
+Added 2026-12-29 (branch save-to-client-widget): ONE COPY rule. Files are moved / Excel-saved INTO the OneDrive-synced
+library, never uploaded as a copy, whenever the folder is synced on the PC (AutoSave, version history, no duplicates).
+- Send-SagamoreDrop.ps1: MOVE mode (no sign-in) when synced; UPLOAD only as fallback or for Replace.
+- Sagamore Save widget (`scripts/Start-SagamoreWidget.ps1`, WPF, Windows/owner only) + `src/Sagamore.Office.psm1`
+  (Excel via COM: a P/Invoke GetActiveObject helper, because .NET has no Marshal.GetActiveObject).
+- Contents check: Test-SagamoreFilingCheck warns when a file mentions another client's name (config client names only;
+  no alias field yet -- adding one means validation in BOTH Common.psm1 and plan.js).
+- The WPF/COM parts are not covered by automated tests beyond -SelfTest (window builds) and "Excel not running":
+  README has a hand checklist. Word/PowerPoint and a staff version are not built.
+- Widget tray icon (WinForms NotifyIcon), global hotkey (C# SagamoreHotKey: RegisterHotKey + HwndSource hook, because a
+  scriptblock cannot be a hook with a ref parameter), single instance (mutex Local\SagamoreSave.Running + event
+  Local\SagamoreSave.Show), runs on Dispatcher.Run() (ShowDialog would end when hidden to the tray).
+  `New-SagamoreShortcut.ps1 -Widget -Startup` starts it in the tray at logon (-Tray).
+- SETUP STAGE (2026-12-30): built = src/Sagamore.Setup.psm1 (scan, suggestions, plan checks, copy list) and
+  scripts/Copy-SagamoreSetup.ps1 (-WhatIf, copy into synced library, SHA-256 verify, archive originals to
+  '<source>\_Sagamore archive <date time>', refuses if not synced or owner-only subfolders not locked yet).
+  Marshall's choices: copy then ARCHIVE originals; setup lives in the DASHBOARD (widget only links to it); Joe decides
+  include/skip, which client (merge = same client), who can see it, which subfolders to leave out.
+  Dashboard page (2026-12-30): header "Set up from my folders" -> dialog (scan, folders/clients/subfolders, who can see)
+  -> writes clients/access/owner-only subfolders into cfg + normal Save -> POST /api/setup/plan. Setup card: Preview copy
+  (/api/setup/preview) then Copy (/api/setup/copy), gated on a passing preview of the same plan hash + config hash.
+  Clicked through in headless Chrome on Linux; never run on Windows or against real folders.
 Not done yet:
 1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
 2. Import Joe's existing client folders.

@@ -184,10 +184,10 @@ Describe 'Security hardening (AmShot review)' {
         $strings | Should -Not -Contain 'Directory.Read.All'
         $strings | Should -Contain 'Group.ReadWrite.All'
     }
-    It 'the dashboard launcher can only run the installer, the audit or the drop upload' {
+    It 'the dashboard launcher can only run the installer, the audit, the drop upload or the setup copy' {
         $p = (Get-Command (Join-Path $Scripts 'Invoke-SagamoreRun.ps1')).Parameters['ScriptName']
         ($p.Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] }).ValidValues |
-            Should -Be @('Install-Sagamore.ps1', 'Test-SagamoreInstall.ps1', 'Send-SagamoreDrop.ps1')
+            Should -Be @('Install-Sagamore.ps1', 'Test-SagamoreInstall.ps1', 'Send-SagamoreDrop.ps1', 'Copy-SagamoreSetup.ps1')
     }
 }
 

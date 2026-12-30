@@ -286,3 +286,46 @@ Describe 'Dashboard server: running without a window' {
         } finally { if (-not $s.Proc.HasExited) { $s.Proc.Kill($true) } }
     }
 }
+
+Describe 'Dashboard server: setup from my folders' {
+    BeforeAll {
+        $script:SetupSrc = Join-Path $Tmp 'Joe Clients'
+        foreach ($d in 'Meridian Group/2023/Invoices', 'Brand New Co') { New-Item -ItemType Directory ([IO.Path]::Combine($SetupSrc, $d)) -Force | Out-Null }
+        'inv' | Set-Content ([IO.Path]::Combine($SetupSrc, 'Meridian Group', '2023', 'Invoices', 'inv.pdf'))
+    }
+
+    It 'scans a folder, suggesting clients and finding owner-only subfolders' {
+        $r = Api GET ('/api/setup/scan?path=' + [uri]::EscapeDataString($SetupSrc))
+        $r.Status | Should -Be 200
+        $m = $r.Data.folders | Where-Object name -eq 'Meridian Group'
+        $m.suggest | Should -Be 'Meridian-Group'; $m.isNew | Should -BeFalse
+        $m.locked | Should -Be @('2023/Invoices')
+        ($r.Data.folders | Where-Object name -eq 'Brand New Co').isNew | Should -BeTrue
+        (Api GET '/api/setup/scan?path=%2Fno%2Fsuch%2Ffolder').Status | Should -Be 400
+    }
+
+    It 'refuses to save a plan whose client is not in the saved config' {
+        $body = @{ source = $SetupSrc; items = @(@{ folder = 'Brand New Co'; client = 'Brand-New-Co' }) } | ConvertTo-Json -Depth 5
+        $r = Api POST '/api/setup/plan' $body
+        $r.Status | Should -Be 400
+        ($r.Data.errors -join ' ') | Should -Match 'not in the saved config'
+    }
+
+    It 'saves a valid plan, refuses the copy until a preview has passed, and runs the preview' {
+        $body = @{ source = $SetupSrc; items = @(@{ folder = 'Meridian Group'; client = 'Meridian-Group'; exclude = @(); junk = 1 }) } | ConvertTo-Json -Depth 5
+        (Api POST '/api/setup/plan' $body).Status | Should -Be 200
+        (Api GET '/api/setup/plan').Data.copyReady | Should -BeFalse
+        $c = Api POST '/api/setup/copy'
+        $c.Status | Should -Be 409
+        $c.Data.error | Should -Match 'Preview the copy first'
+        (Api POST '/api/run' '{"action":"setupCopy"}').Status | Should -Be 400     # not via the generic endpoint
+        $p = Api POST '/api/setup/preview'
+        $p.Status | Should -Be 202
+        $s = Wait-Run
+        # Nothing is synced in the test environment, so the preview refuses -- and the copy stays locked.
+        $s.exitCode | Should -Be 2
+        $s.output | Should -Match 'not synced to this PC|not on this PC yet'
+        (Api GET '/api/setup/plan').Data.copyReady | Should -BeFalse
+        ([IO.Path]::Combine($SetupSrc, 'Meridian Group', '2023', 'Invoices', 'inv.pdf')) | Should -Exist
+    }
+}

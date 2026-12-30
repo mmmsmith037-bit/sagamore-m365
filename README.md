@@ -182,12 +182,22 @@ Drag files into it at any time. When the dashboard is opened (and every 15 secon
    the channel folder for standard channels. The dialog lists exactly who can open that folder.
 2. **Confirm:** the files will take the folder's permissions and keep nothing they had before. Send stays
    disabled until the user ticks *I understand*.
-3. **Send:** `scripts/Send-SagamoreDrop.ps1` runs (Microsoft sign-in window, as with Preview/Apply) and its
-   output streams under *Apply changes*. It:
-   - refuses to upload at all if the destination is missing or its permissions have never been applied (run Apply first)
-   - skips a same-named file unless *Replace* was ticked (a replace keeps the old version in version history)
-   - after each upload, removes any unique permissions or sharing links on the file so it **inherits**, then reads it back to verify
-   - moves the local copy to `Sagamore Drop\_Sent\<date>\` (nothing is deleted) and appends to `logs/drop-history.csv`
+3. **Send:** `scripts/Send-SagamoreDrop.ps1` runs and its output streams under *Apply changes*. It delivers in one
+   of two ways (the output says which, on the `Delivery:` line):
+   - **MOVE (preferred, no sign-in).** If that folder is synced to this PC by OneDrive, each file is **moved** into
+     the local synced folder. OneDrive uploads it, it inherits the folder's permissions, and from then on it keeps
+     AutoSave and version history. There is one copy, so nobody ends up editing a stale duplicate. A same-named file
+     already there is skipped, never overwritten. The file shows in Teams once OneDrive has uploaded it (a green tick
+     in File Explorer).
+   - **UPLOAD (fallback).** If the folder is not synced here, or *Replace* was ticked, a Microsoft sign-in window
+     opens (as with Preview/Apply). The uploader then:
+     - refuses to upload at all if the destination is missing or its permissions have never been applied (run Apply first)
+     - skips a same-named file unless *Replace* was ticked (a replace keeps the old version in version history)
+     - after each upload, removes any unique permissions or sharing links on the file so it **inherits**, then reads it back to verify
+     - moves the local copy to `Sagamore Drop\_Sent\<date>\` (nothing is deleted)
+   Either way every file is recorded in `logs/drop-history.csv`.
+
+   To get MOVE, sync the library once: OneDrive card > **Open library** > **Sync** (or **Add shortcut to My files**).
 
 Folders dropped into it are listed but **not uploaded**: a dropped folder named `Invoices` would be open to the
 whole channel until the next permissions run. Drop the files, or zip the folder.
@@ -223,6 +233,96 @@ The dashboard does not sync files itself.
   registration (Client ID) to delete if this was the final uninstall; the scripts cannot delete it themselves.
 - **Endpoint security:** the dashboard runs only `pwsh -File scripts/Invoke-SagamoreRun.ps1` with fixed arguments
   (no encoded commands). If EDR still flags it, allow-list that script path.
+
+## Sagamore Save widget (save to a client from Excel, or drop files)
+
+A small window that stays on top, for the owner's PC. It saves work into the right client's folder **inside the
+OneDrive-synced library**, so there is one copy: OneDrive uploads it, it takes that folder's permissions, it
+shows in the channel's Client Files tab, and AutoSave and version history keep working.
+
+**Set up once** (Windows, as Joe):
+1. Sync the library: dashboard > OneDrive card > **Open library** > **Sync**.
+2. `./scripts/New-SagamoreShortcut.ps1 -Widget` puts **Sagamore Save** on the desktop.
+3. `./scripts/New-SagamoreShortcut.ps1 -Widget -Startup` makes it start quietly in the tray at every logon, so the
+   hotkey always works. To undo, delete **Sagamore Save** from `shell:startup`.
+
+**Always at hand:**
+- **Tray icon** by the clock. Double-click it to show or hide the window. Right-click it for **Show**, **Open
+  dashboard** and **Exit**. Closing or minimising the window only hides it to the tray (a one-time balloon says
+  so). **Exit** really quits.
+- **Hotkey Ctrl+Alt+S**, from any program. It brings the window up with the open Excel workbook's name filled in. To
+  use another key: `Start-SagamoreWidget.ps1 -HotKey 'Ctrl+Shift+F9'` (letters, digits or F1-F24, with Ctrl, Alt or
+  Win). If another program already owns the key, the window and a tray balloon say so, and the tray icon still works.
+- **One copy:** starting it again (desktop shortcut, or a second logon start) shows the running window instead of
+  adding another tray icon.
+
+**Using it:**
+1. Pick the **Client** (type to search) and the **Folder**. The window lists who can open files there (from config)
+   and where that folder is on this PC.
+2. To save from Excel: type a name, then **Save open Excel workbook here**. It checks the workbook's contents for
+   *other* clients' names, shows the folder and who can open it, and asks to confirm, twice if another client
+   is mentioned. Then it does Excel's Save As into the synced folder, and Excel carries on with that copy, with
+   AutoSave. If the workbook had been saved somewhere else before, that old copy stays where it was and the window
+   says where.
+3. To file other files, drag them onto the drop area. The same check and confirmation run, then each file is
+   **moved** in.
+4. **Open folder** shows the folder in File Explorer. **Dashboard** opens the dashboard (or the one already running).
+
+**Rules it keeps:**
+- It never overwrites. If a name is taken it offers `Name (2)` or skips it.
+- Folders are not accepted. Drop the files inside them (a folder called `Invoices` is meant to be owner-only).
+- Files still open in another program are skipped until closed.
+- Nothing signs in to Microsoft 365, and nothing changes permissions.
+- Every save and move is added to `logs/drop-history.csv`.
+
+**The contents check** reads names from the config's clients (e.g. `Meridian-Group` -> "Meridian-Group",
+"Meridian Group", "MeridianGroup", and "Meridian" when no other client starts with it) in the file name and in the
+text of Word/Excel/PowerPoint and plain-text files. PDFs and pictures are checked by file name only. It is a
+safety net, not a block: a file can rightly mention another client.
+
+**Not yet:** Word and PowerPoint (Excel only for now), and a staff version (staff PCs have no config; their list
+would come from their own synced folder).
+
+**First-use check (by hand, needs Excel):**
+1. A new, unsaved workbook saves into a client folder, and its AutoSave switch turns on.
+2. A workbook typed with another client's name triggers the second warning.
+3. Saving while typing in a cell gives the "Excel is busy" message, not a crash.
+4. A file dropped from Downloads moves (it is gone from Downloads) and shows a green tick in File Explorer, then
+   appears in Teams.
+5. A same-named file is offered as `Name (2)`.
+6. Ctrl+Alt+S from inside Excel brings the window up with the workbook's name filled in.
+7. Closing the window leaves the tray icon; double-click brings it back; tray > Exit removes the icon.
+8. After a restart (with the `-Startup` shortcut), the tray icon is there and the hotkey works without opening anything.
+
+## Setup from Joe's folders
+
+Brings chosen local folders (e.g. `D:\Joe\Clients\Meridian Group`) into their clients' folders **through the
+synced library**: each file is copied in and checked against its original (size + SHA-256), then the originals are
+moved to a dated archive folder next to the source. Nothing is deleted, and nothing signs in.
+
+In the dashboard, click **Set up from my folders** (header; the widget's **Dashboard** button opens the dashboard):
+1. **Where:** the folder whose subfolders are the client folders. Looking changes nothing.
+2. **Which folders, for which client:** tick the folders to include. Each one gets a client: a matching existing
+   client is suggested, otherwise **New client** with a SharePoint-safe name, plus a hint when an existing client has
+   a similar name. Two folders on one client are merged. **Choose subfolders** lets you untick any subfolder to leave
+   it out (it stays where it is). Owner-only names found anywhere inside (e.g. `2023/Invoices`) are flagged.
+3. **Who can see each client:** Owners always have Full Control. Every other person gets No access, Read, Add Only
+   or Edit per client. Existing clients start with their current people.
+4. **Save setup:** this writes the clients, people and owner-only subfolders into the config (a normal Save) and
+   stores the plan in `logs/setup-plan.json`. **Full install** is ticked automatically when there are new clients.
+
+Then, in the **Setup from my folders** card:
+1. Under **Apply changes**: Preview, then Apply. This creates the client folders, Teams channels and permissions,
+   and the owner-only subfolders, locked.
+2. Let OneDrive sync them (green ticks).
+3. **Preview copy** lists every file: copy / already there / renamed, plus what is left out. It moves nothing, and
+   refuses if a folder is not synced yet or an owner-only subfolder is not locked yet.
+4. **Copy and archive** unlocks only after a preview of this exact plan and config passes, and again after any change.
+   Same-content files already there are skipped (safe to rerun). A different file with the same name is kept as
+   `Name (2)`. Originals go to `<source>\_Sagamore archive <date time>\...`. The log is `logs/setup-history.csv`.
+
+From the command line, the same copy is `./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json -WhatIf`
+(then without `-WhatIf`).
 
 ## Permission model
 
@@ -274,7 +374,9 @@ Rules the code enforces:
 | `scripts/Register-SagamoreApp.ps1` | One-time app registration; writes Client ID to config |
 | `scripts/Install-Sagamore.ps1` | Install / re-apply. `-PlanOnly`, `-WhatIf`, `-PermissionsOnly`, `-SkipTeams` |
 | `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check. Stops from the page or when idle |
-| `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window |
+| `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window (`-Widget`: the Sagamore Save shortcut) |
+| `scripts/Copy-SagamoreSetup.ps1` | Setup: copy chosen folders into the synced library, verify, archive originals (`-WhatIf` first) |
+| `scripts/Start-SagamoreWidget.ps1` | Sagamore Save: always-on-top window to save the open Excel workbook, or drop files, into a client folder |
 | `scripts/Send-SagamoreDrop.ps1` | Upload drop-folder files to a channel folder and force them to inherit. Started by the dashboard; `-PlanOnly` is offline |
 | `scripts/Invoke-SagamoreRun.ps1` | Used by the dashboard only: runs the installer, audit or drop upload with plain-text output |
 | `scripts/Test-SagamoreInstall.ps1` | Read-only audit with CSV report |
