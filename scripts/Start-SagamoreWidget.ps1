@@ -96,7 +96,7 @@ if (-not $SelfTest -and -not $created) {
 # Global hotkey helper. RegisterHotKey delivers WM_HOTKEY to a window; this hooks the widget's window and
 # raises a .NET event that PowerShell handles on the UI thread. (A PowerShell scriptblock cannot be the
 # window hook itself: the hook has a 'ref bool handled' parameter.)
-if (-not ('SagamoreHotKey' -as [type])) {
+if (-not ('SagamoreHotKey' -as [type])) { try {
     $refs = @([Windows.Interop.HwndSource].Assembly.Location, [Windows.Threading.Dispatcher].Assembly.Location,
               [System.ComponentModel.Component].Assembly.Location)
     Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
@@ -125,7 +125,11 @@ public sealed class SagamoreHotKey : IDisposable {
     public void Dispose() { if (Registered) UnregisterHotKey(_src.Handle, Id); _src.RemoveHook(Hook); }
 }
 '@
-}
+} catch {
+    # Compiling the helper failed (e.g. a .NET difference on this PC). Carry on without the hotkey; the window
+    # and tray icon still work. The reason is shown in the window's status line.
+    $script:HotKeyBuildError = $_.Exception.Message
+} }
 
 function Show-Box([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') {
     # Owned by the widget so the box appears on top of it, not behind other windows.
@@ -325,8 +329,7 @@ $ui.OpenFolder.Add_Click({ $s = Get-Selection; if ($s -and $s.Ready) { Invoke-It
 # Pre-fill the name with the open workbook's name when the window gets focus (cheap, and only if the box is empty).
 $script:Win.Add_Activated({
     if ($ui.FileName.Text) { return }
-    $info = Get-SagamoreExcelWorkbook
-    if (-not $info.Error) { $ui.FileName.Text = $info.BaseName }
+    try { $info = Get-SagamoreExcelWorkbook; if (-not $info.Error) { $ui.FileName.Text = $info.BaseName } } catch { }
 })
 
 $ui.SaveExcel.Add_Click({
@@ -419,11 +422,15 @@ Set-Status $(if ($script:Libraries.Count) { 'Pick a client.' } else { 'The Sagam
 
 # ------------------------------------------------------------------
 # Tray icon, hotkey, and staying alive while hidden
+# (The icon is $trayIcon, NOT $tray: PowerShell names ignore case, so $tray IS the [switch] parameter -Tray.)
 # ------------------------------------------------------------------
 function Show-Widget {
-    # Fill the name from Excel each time it is called up (that is what the hotkey is for).
-    $info = Get-SagamoreExcelWorkbook
-    if (-not $info.Error) { $ui.FileName.Text = $info.BaseName }
+    # Fill the name from Excel each time it is called up (that is what the hotkey is for). A problem talking to
+    # Excel must never stop the window from opening, so it is only reported.
+    try {
+        $info = Get-SagamoreExcelWorkbook
+        if (-not $info.Error) { $ui.FileName.Text = $info.BaseName }
+    } catch { Set-Status "Could not read the open workbook's name: $($_.Exception.Message)" 'warn' }
     $script:Win.Show()
     if ($script:Win.WindowState -eq 'Minimized') { $script:Win.WindowState = 'Normal' }
     $script:Win.Topmost = $true; [void]$script:Win.Activate(); $script:Win.Topmost = [bool]$ui.Pin.IsChecked
@@ -433,44 +440,52 @@ function Hide-Widget([switch]$Explain) {
     $script:Win.Hide()
     if ($Explain -and -not $script:Explained) {
         $script:Explained = $true
-        $tray.ShowBalloonTip(4000, 'Sagamore Save is still running', "Bring it back with $($hk.Text), or double-click this icon. Exit from the icon's menu.", 'Info')
+        $trayIcon.ShowBalloonTip(4000, 'Sagamore Save is still running', "Bring it back with $($hk.Text), or double-click this icon. Exit from the icon's menu.", 'Info')
     }
 }
 $script:Quitting = $false
 function Exit-Widget {
     $script:Quitting = $true
-    if ($script:HotKeyHelper) { $script:HotKeyHelper.Dispose() }
-    $tray.Visible = $false; $tray.Dispose()
+    if ($script:HotKeyHelper) { try { $script:HotKeyHelper.Dispose() } catch { } }
+    $trayIcon.Visible = $false; $trayIcon.Dispose()
     $script:Win.Close()
     if ($script:Running) { $script:Running.ReleaseMutex(); $script:Running.Dispose() }
     [Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
 }
 
-$tray = [Windows.Forms.NotifyIcon]::new()
-$tray.Icon = [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path)
-$tray.Text = "Sagamore Save ($($hk.Text))"
+$trayIcon = [Windows.Forms.NotifyIcon]::new()
+$trayIcon.Icon = [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path)
+$trayIcon.Text = "Sagamore Save ($($hk.Text))"
 $menu = [Windows.Forms.ContextMenuStrip]::new()
 [void]$menu.Items.Add('Show Sagamore Save', $null, { Show-Widget })
 [void]$menu.Items.Add('Open dashboard', $null, { Open-Dashboard })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Exit', $null, { Exit-Widget })
-$tray.ContextMenuStrip = $menu
-$tray.Add_MouseDoubleClick({ if ($script:Win.IsVisible) { Hide-Widget } else { Show-Widget } })
-$tray.Visible = $true
+$trayIcon.ContextMenuStrip = $menu
+$trayIcon.Add_MouseDoubleClick({ if ($script:Win.IsVisible) { Hide-Widget } else { Show-Widget } })
+$trayIcon.Visible = $true
 
 # Close (X) and minimise hide to the tray; only Exit quits.
 $script:Win.Add_Closing({ param($src, $e) if (-not $script:Quitting) { $e.Cancel = $true; Hide-Widget -Explain } })
 $script:Win.Add_StateChanged({ if ($script:Win.WindowState -eq 'Minimized') { $script:Win.WindowState = 'Normal'; Hide-Widget -Explain } })
 
 # The hotkey needs the window's handle, which exists before the window is ever shown.
+# If the helper cannot be built or registered, the widget still runs (tray icon only) and says why.
 $hwnd = [Windows.Interop.WindowInteropHelper]::new($script:Win).EnsureHandle()
-$script:HotKeyHelper = [SagamoreHotKey]::new($hwnd, [uint32]$hk.Modifiers, [uint32]$hk.Key)
-if ($script:HotKeyHelper.Registered) {
+$script:HotKeyHelper = $null
+try {
+    if (-not ('SagamoreHotKey' -as [type])) { throw "the hotkey helper did not compile: $($script:HotKeyBuildError)" }
+    $script:HotKeyHelper = [SagamoreHotKey]::new($hwnd, [uint32]$hk.Modifiers, [uint32]$hk.Key)
+}
+catch { Set-Status "The hotkey could not be set up ($($_.Exception.Message)). Use the tray icon." 'warn' }
+if (-not $script:HotKeyHelper) {
+    # already reported above
+} elseif ($script:HotKeyHelper.Registered) {
     $script:HotKeyHelper.add_Pressed({ Show-Widget })
 } else {
     $why = if ($script:HotKeyHelper.Error -eq 1409) { 'another program already uses it' } else { "Windows error $($script:HotKeyHelper.Error)" }
     Set-Status "The hotkey $($hk.Text) could not be set up ($why). Use the tray icon, or start with -HotKey, e.g. Ctrl+Shift+F9." 'warn'
-    $tray.ShowBalloonTip(6000, 'Sagamore Save', "Hotkey $($hk.Text) is not available ($why). Use the tray icon instead.", 'Warning')
+    $trayIcon.ShowBalloonTip(6000, 'Sagamore Save', "Hotkey $($hk.Text) is not available ($why). Use the tray icon instead.", 'Warning')
 }
 
 # A second start of the widget sets this signal: show ourselves.
@@ -480,7 +495,7 @@ $poll.Add_Tick({ if ($showSignal.WaitOne(0)) { Show-Widget } })
 $poll.Start()
 
 if ($Tray) {
-    $tray.ShowBalloonTip(3000, 'Sagamore Save', "Ready. Press $($hk.Text) to save to a client.", 'Info')
+    $trayIcon.ShowBalloonTip(3000, 'Sagamore Save', "Ready. Press $($hk.Text) to save to a client.", 'Info')
 } else {
     Show-Widget
 }

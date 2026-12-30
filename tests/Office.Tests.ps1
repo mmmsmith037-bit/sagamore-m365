@@ -70,3 +70,24 @@ Describe 'Sagamore Save widget' {
         $out | Should -Match 'Windows program'
     }
 }
+
+Describe 'Scripts never reuse a switch parameter''s name for another variable' {
+    # PowerShell variable names ignore case, so '$tray = <tray icon>' in a script with a [switch]$Tray parameter tries
+    # to turn the icon into a switch and crashes at run time (2026-12-30, Sagamore Save on Joe's PC). Parse every
+    # script and fail on any assignment to a variable named like one of its [switch] parameters.
+    # (Reassigning a [string] parameter, e.g. normalising a path, is fine and not checked.)
+    It '<Name>' -ForEach @(
+        Get-ChildItem (Join-Path $PSScriptRoot '..' 'scripts') -Filter *.ps1 | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } }
+    ) {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+        $switches = @($ast.ParamBlock.Parameters | Where-Object { $_.StaticType -eq [switch] } | ForEach-Object { $_.Name.VariablePath.UserPath.ToLower() })
+        $hits = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) | ForEach-Object {
+            $t = $_.Left
+            if ($t -is [System.Management.Automation.Language.ConvertExpressionAst]) { $t = $t.Child }
+            if ($t -is [System.Management.Automation.Language.VariableExpressionAst] -and $t.VariablePath.UserPath.ToLower() -in $switches) {
+                "$($t.VariablePath.UserPath) (line $($_.Extent.StartLineNumber))"
+            }
+        })
+        $hits | Should -BeNullOrEmpty
+    }
+}
