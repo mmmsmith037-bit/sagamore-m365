@@ -294,6 +294,37 @@ would come from their own synced folder).
 7. Closing the window leaves the tray icon; double-click brings it back; tray > Exit removes the icon.
 8. After a restart (with the `-Startup` shortcut), the tray icon is there and the hotkey works without opening anything.
 
+## Setup from Joe's folders (command line for now)
+
+Brings chosen local folders (e.g. `D:\Joe\Clients\Meridian Group`) into their clients' folders **through the
+synced library**: copied in, each copy checked against its original (size + SHA-256), then the originals moved to a
+dated archive folder next to the source. Nothing is deleted, and nothing signs in. The dashboard page for this
+(browse, tick, pick client and people) is **not built yet**. Until it is:
+
+1. **In the dashboard:** add any new clients, and the people who can see them. For every subfolder Joe will bring
+   in that has an owner-only name (`clientTemplate.lockedFolderNames`, e.g. `2023/Invoices`), add it under that
+   client as a folder with Owner-only access. Save, then Preview + Apply (tick **Full install** for new clients).
+   Let OneDrive sync.
+2. **Write the plan**, e.g. `logs/setup-plan.json`:
+   ```json
+   { "source": "D:\\Joe\\Clients",
+     "items": [ { "folder": "Meridian Group", "client": "Meridian-Group", "exclude": ["Old stuff", "Admin/notes.txt"] },
+                { "folder": "Meridian old",   "client": "Meridian-Group" } ] }
+   ```
+   Two folders on the same client are merged. `exclude` paths are relative to that folder and stay where they are.
+3. **Preview** (copies and moves nothing; refuses if any folder is not synced or an owner-only subfolder is not
+   locked yet):
+   ```powershell
+   ./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json -WhatIf
+   ```
+4. **Copy**, after reading the preview:
+   ```powershell
+   ./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json
+   ```
+   Same-content files already there are skipped, so it is safe to rerun. A different file with the same name is kept
+   as `Name (2)`. Originals go to `D:\Joe\Clients\_Sagamore archive <date time>\...`. The log is
+   `logs/setup-history.csv`.
+
 ## Permission model
 
 | Where | Owner | Member | Support |
@@ -345,6 +376,7 @@ Rules the code enforces:
 | `scripts/Install-Sagamore.ps1` | Install / re-apply. `-PlanOnly`, `-WhatIf`, `-PermissionsOnly`, `-SkipTeams` |
 | `scripts/Start-SagamoreDashboard.ps1` | Local dashboard server: one-click Save / Preview / Apply / Audit, drop folder, OneDrive check. Stops from the page or when idle |
 | `scripts/New-SagamoreShortcut.ps1` | Desktop shortcut that starts the dashboard without a PowerShell window (`-Widget`: the Sagamore Save shortcut) |
+| `scripts/Copy-SagamoreSetup.ps1` | Setup: copy chosen folders into the synced library, verify, archive originals (`-WhatIf` first) |
 | `scripts/Start-SagamoreWidget.ps1` | Sagamore Save: always-on-top window to save the open Excel workbook, or drop files, into a client folder |
 | `scripts/Send-SagamoreDrop.ps1` | Upload drop-folder files to a channel folder and force them to inherit. Started by the dashboard; `-PlanOnly` is offline |
 | `scripts/Invoke-SagamoreRun.ps1` | Used by the dashboard only: runs the installer, audit or drop upload with plain-text output |

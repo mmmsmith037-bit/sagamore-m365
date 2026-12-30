@@ -62,9 +62,13 @@ library, never uploaded as a copy, whenever the folder is synced on the PC (Auto
   scriptblock cannot be a hook with a ref parameter), single instance (mutex Local\SagamoreSave.Running + event
   Local\SagamoreSave.Show), runs on Dispatcher.Run() (ShowDialog would end when hidden to the tray).
   `New-SagamoreShortcut.ps1 -Widget -Startup` starts it in the tray at logon (-Tray).
-- NOT BUILT, user expects it: a guided SETUP STAGE where Joe picks which of his local folders go into Teams, which client
-  each belongs to and who sees it. Today only Import-SagamoreClients.ps1 (command line, uploads COPIES -- conflicts with
-  the one-copy rule) plus the dashboard for access.
+- SETUP STAGE (2026-12-30): built = src/Sagamore.Setup.psm1 (scan, suggestions, plan checks, copy list) and
+  scripts/Copy-SagamoreSetup.ps1 (-WhatIf, copy into synced library, SHA-256 verify, archive originals to
+  '<source>\_Sagamore archive <date time>', refuses if not synced or owner-only subfolders not locked yet).
+  Marshall's choices: copy then ARCHIVE originals; setup lives in the DASHBOARD (widget only links to it); Joe decides
+  include/skip, which client (merge = same client), who can see it, which subfolders to leave out.
+  NOT BUILT (cut for time): the dashboard "Set up from my folders" page + server endpoints (scan, save plan,
+  preview-then-copy gating via Invoke-SagamoreRun.ps1 ValidateSet + Plan.Tests list). Plan JSON is written by hand.
 Not done yet:
 1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
 2. Import Joe's existing client folders.
