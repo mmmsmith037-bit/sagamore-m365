@@ -266,7 +266,7 @@ shows in the channel's Client Files tab, and AutoSave and version history keep w
    says where.
 3. To file other files, drag them onto the drop area. The same check and confirmation run, then each file is
    **moved** in.
-4. **Open folder** shows the folder in File Explorer.
+4. **Open folder** shows the folder in File Explorer. **Dashboard** opens the dashboard (or the one already running).
 
 **Rules it keeps:**
 - It never overwrites. If a name is taken it offers `Name (2)` or skips it.

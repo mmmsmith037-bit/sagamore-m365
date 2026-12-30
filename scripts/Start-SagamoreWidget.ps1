@@ -188,6 +188,8 @@ $script:Libraries = Get-Libraries
     </Border>
     <DockPanel Margin="0,8,0,0">
       <Button x:Name="Refresh" DockPanel.Dock="Right" Content="Check sync" Padding="6,2" Margin="6,0,0,0"/>
+      <Button x:Name="OpenDashboard" DockPanel.Dock="Right" Content="Dashboard" Padding="6,2" Margin="6,0,0,0"
+              ToolTip="Open the Sagamore dashboard: who can see what, setup from your folders, Preview/Apply"/>
       <Button x:Name="OpenFolder" Content="Open folder" Padding="6,2"/>
     </DockPanel>
     <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,8,0,0"/>
@@ -196,7 +198,7 @@ $script:Libraries = Get-Libraries
 '@
 $script:Win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($xaml))
 $ui = @{}
-foreach ($n in 'Pin', 'Client', 'Folder', 'Audience', 'Where', 'FileName', 'SaveExcel', 'Drop', 'DropText', 'Refresh', 'OpenFolder', 'Status') {
+foreach ($n in 'Pin', 'Client', 'Folder', 'Audience', 'Where', 'FileName', 'SaveExcel', 'Drop', 'DropText', 'Refresh', 'OpenFolder', 'OpenDashboard', 'Status') {
     $ui[$n] = $script:Win.FindName($n)
     if (-not $ui[$n]) { throw "Widget layout is missing control '$n'." }
 }
@@ -310,6 +312,13 @@ $ui.Refresh.Add_Click({
     Update-View
     Set-Status $(if ($script:Libraries.Count) { "OneDrive syncs $($script:Libraries.Count) SharePoint location(s) on this PC." } else { 'OneDrive is not syncing any SharePoint library on this PC.' }) 'info'
 })
+
+function Open-Dashboard {
+    # Starts the dashboard hidden, or reopens the running one (Start-SagamoreDashboard.ps1 handles that itself).
+    Start-Process (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'Start-SagamoreDashboard.ps1')`"", '-Hidden') -WindowStyle Hidden
+    Set-Status 'Opening the dashboard in your browser...' 'info'
+}
+$ui.OpenDashboard.Add_Click({ Open-Dashboard })
 
 $ui.OpenFolder.Add_Click({ $s = Get-Selection; if ($s -and $s.Ready) { Invoke-Item -LiteralPath $s.Local } })
 
@@ -442,10 +451,7 @@ $tray.Icon = [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path)
 $tray.Text = "Sagamore Save ($($hk.Text))"
 $menu = [Windows.Forms.ContextMenuStrip]::new()
 [void]$menu.Items.Add('Show Sagamore Save', $null, { Show-Widget })
-[void]$menu.Items.Add('Open dashboard', $null, {
-    # Starts it hidden, or reopens the running one (the dashboard handles that itself).
-    Start-Process (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'Start-SagamoreDashboard.ps1')`"", '-Hidden') -WindowStyle Hidden
-})
+[void]$menu.Items.Add('Open dashboard', $null, { Open-Dashboard })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Exit', $null, { Exit-Widget })
 $tray.ContextMenuStrip = $menu

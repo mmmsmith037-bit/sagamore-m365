@@ -62,7 +62,7 @@ Describe 'Sagamore Save widget' {
     It 'builds its window with every control (without showing it)' -Skip:(-not $IsWindows) {
         $out = & (Get-Process -Id $PID).Path -NoProfile -STA -File (Join-Path $Root 'scripts' 'Start-SagamoreWidget.ps1') -ConfigPath $Example -SelfTest 2>&1 | Out-String
         $LASTEXITCODE | Should -Be 0 -Because $out
-        $out | Should -Match 'SELFTEST OK: 12 controls, 3 destinations, hotkey Ctrl\+Alt\+S, helper True'
+        $out | Should -Match 'SELFTEST OK: 13 controls, 3 destinations, hotkey Ctrl\+Alt\+S, helper True'
     }
 
     It 'refuses to run off Windows' -Skip:$IsWindows {
