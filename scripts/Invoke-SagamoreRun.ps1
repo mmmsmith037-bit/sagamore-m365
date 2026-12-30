@@ -10,14 +10,15 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Install-Sagamore.ps1', 'Test-SagamoreInstall.ps1', 'Send-SagamoreDrop.ps1')][string]$ScriptName,
+    [Parameter(Mandatory)][ValidateSet('Install-Sagamore.ps1', 'Test-SagamoreInstall.ps1', 'Send-SagamoreDrop.ps1', 'Copy-SagamoreSetup.ps1')][string]$ScriptName,
     [Parameter(Mandatory)][string]$ConfigPath,
     [Parameter(Mandatory)][string]$LogDirectory,
     [switch]$PlanOnly,
     [switch]$PermissionsOnly,
-    [switch]$Preview,         # passed to the installer as -WhatIf
+    [switch]$Preview,         # passed to the installer / setup copy as -WhatIf
     [string]$RequestPath,     # Send-SagamoreDrop.ps1 only: the request file the dashboard server wrote
-    [string]$DropFolder       # Send-SagamoreDrop.ps1 only
+    [string]$DropFolder,      # Send-SagamoreDrop.ps1 only
+    [string]$PlanPath         # Copy-SagamoreSetup.ps1 only: the setup plan the dashboard server wrote
 )
 
 $PSStyle.OutputRendering = 'PlainText'
@@ -27,6 +28,7 @@ if ($PermissionsOnly) { $p.PermissionsOnly = $true }
 if ($Preview) { $p.WhatIf = $true }
 if ($RequestPath) { $p.RequestPath = $RequestPath }
 if ($DropFolder) { $p.DropFolder = $DropFolder }
+if ($PlanPath) { $p.PlanPath = $PlanPath }
 
 $global:LASTEXITCODE = 0
 try { & (Join-Path $PSScriptRoot $ScriptName) @p *>&1 | Out-String -Stream -Width 300 }

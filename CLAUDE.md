@@ -67,8 +67,10 @@ library, never uploaded as a copy, whenever the folder is synced on the PC (Auto
   '<source>\_Sagamore archive <date time>', refuses if not synced or owner-only subfolders not locked yet).
   Marshall's choices: copy then ARCHIVE originals; setup lives in the DASHBOARD (widget only links to it); Joe decides
   include/skip, which client (merge = same client), who can see it, which subfolders to leave out.
-  NOT BUILT (cut for time): the dashboard "Set up from my folders" page + server endpoints (scan, save plan,
-  preview-then-copy gating via Invoke-SagamoreRun.ps1 ValidateSet + Plan.Tests list). Plan JSON is written by hand.
+  Dashboard page (2026-12-30): header "Set up from my folders" -> dialog (scan, folders/clients/subfolders, who can see)
+  -> writes clients/access/owner-only subfolders into cfg + normal Save -> POST /api/setup/plan. Setup card: Preview copy
+  (/api/setup/preview) then Copy (/api/setup/copy), gated on a passing preview of the same plan hash + config hash.
+  Clicked through in headless Chrome on Linux; never run on Windows or against real folders.
 Not done yet:
 1. Test one drop-folder send on the live site, then check the file's Manage access in Teams.
 2. Import Joe's existing client folders.

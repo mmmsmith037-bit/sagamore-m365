@@ -62,6 +62,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Common.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Desktop.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Setup.psm1') -Force
 
 $ConfigPath   = [IO.Path]::GetFullPath($ConfigPath)
 $LogDirectory = [IO.Path]::GetFullPath($LogDirectory)
@@ -84,6 +85,10 @@ $Actions = [ordered]@{
     # Only started through POST /api/drop/send (which validates the request and writes the request file);
     # POST /api/run refuses Role 'drop'.
     drop        = @{ Script = 'Send-SagamoreDrop.ps1';    Args = @();                              Label = 'Send files to Teams';        Kind = $null;   Role = 'drop'    }
+    # Setup from Joe's folders. Only started through POST /api/setup/preview and /api/setup/copy (which pass the
+    # plan file); POST /api/run refuses these roles. The copy needs a passing preview of the same plan + config.
+    setupPreview = @{ Script = 'Copy-SagamoreSetup.ps1';  Args = @('-Preview');                    Label = 'Setup: preview the copy';    Kind = $null;   Role = 'setup-preview' }
+    setupCopy    = @{ Script = 'Copy-SagamoreSetup.ps1';  Args = @();                              Label = 'Setup: copy and archive';    Kind = $null;   Role = 'setup-copy' }
 }
 $Static = @{
     '/dashboard/'           = @{ File = 'index.html'; Type = 'text/html; charset=utf-8' }
@@ -98,6 +103,8 @@ $Utf8           = [Text.UTF8Encoding]::new($false)
 $script:Run      = $null    # the current or most recent run
 $script:RunSeq   = 0
 $script:Previewed = @{}     # Kind -> config hash that last passed a Preview
+$script:SetupPreviewed = $null   # "<plan hash>|<config hash>" of the last setup copy preview that passed
+$SetupPlanPath = Join-Path $LogDirectory 'setup-plan.json'
 $script:OneDriveStartedAt = [datetime]::MinValue   # last time this server started OneDrive (restart throttle)
 $OneDriveRestartEvery = [timespan]::FromMinutes(5)
 $script:LastSeen  = Get-Date      # last authenticated request from the page (drives -IdleMinutes)
@@ -196,6 +203,20 @@ function Update-RunState {
         $script:Previewed[$def.Kind] = $r.ConfigHash
     }
     if ($def.Role -eq 'apply') { $script:Previewed.Remove($def.Kind) }
+    if ($def.Role -eq 'setup-preview' -and $r.ExitCode -eq 0 -and $r.ConfigHash -eq (Get-ConfigHash) -and $r.PlanHash -eq (Get-SetupPlanHash)) {
+        $script:SetupPreviewed = "$($r.PlanHash)|$($r.ConfigHash)"
+    }
+    if ($def.Role -eq 'setup-copy') { $script:SetupPreviewed = $null }   # copy again = preview again first
+}
+
+function Get-SetupPlanHash {
+    if (-not (Test-Path $SetupPlanPath)) { return $null }
+    (Get-FileHash -LiteralPath $SetupPlanPath -Algorithm SHA256).Hash
+}
+
+function Test-SetupCopyReady {
+    $plan = Get-SetupPlanHash; $cfgHash = Get-ConfigHash
+    [bool]($plan -and $cfgHash -and $script:SetupPreviewed -eq "$plan|$cfgHash")
 }
 
 function Get-RunStatus([long]$From = 0) {
@@ -230,6 +251,9 @@ function Start-Run([string]$Action, [System.Collections.IDictionary]$Named = @{}
     if ($def.Role -eq 'apply' -and $script:Previewed[$def.Kind] -ne $hash) {
         return @{ error = 'Run the Preview for this exact config first. The config has changed since the last successful Preview, or no Preview has run.' }
     }
+    if ($def.Role -eq 'setup-copy' -and -not (Test-SetupCopyReady)) {
+        return @{ error = 'Preview the copy first. The setup plan or the config has changed since the last preview that passed, or no preview has run.' }
+    }
     $script:RunSeq++
     $outFile = Join-Path $LogDirectory ('dashboard-{0:yyyyMMdd-HHmmss}-{1}.txt' -f (Get-Date), $Action)
     # Plain `pwsh -File <fixed launcher>` with fixed arguments: no -EncodedCommand (flagged by endpoint security tools).
@@ -237,7 +261,7 @@ function Start-Run([string]$Action, [System.Collections.IDictionary]$Named = @{}
     $argList = @('-NoProfile', '-NonInteractive', '-File', (& $qp (Join-Path $PSScriptRoot 'Invoke-SagamoreRun.ps1')),
         '-ScriptName', $def.Script, '-ConfigPath', (& $qp $ConfigPath), '-LogDirectory', (& $qp $LogDirectory)) + $def.Args
     foreach ($k in $Named.Keys) {
-        if ($k -notin 'RequestPath', 'DropFolder') { throw "Bad parameter name '$k'." }
+        if ($k -notin 'RequestPath', 'DropFolder', 'PlanPath') { throw "Bad parameter name '$k'." }
         $v = [string]$Named[$k]
         if ($v.Contains('"')) { throw "Bad value for $k." }
         if ($v) { $argList += @("-$k", (& $qp $v)) }
@@ -245,7 +269,8 @@ function Start-Run([string]$Action, [System.Collections.IDictionary]$Named = @{}
     $p = Start-Process -FilePath $pwshPath -ArgumentList ($argList -join ' ') `
         -RedirectStandardOutput $outFile -NoNewWindow -PassThru
     $null = $p.Handle   # keeps ExitCode available after the process ends
-    $script:Run = @{ Id = $script:RunSeq; Action = $Action; Process = $p; OutFile = $outFile; Started = Get-Date; Done = $false; ExitCode = $null; ConfigHash = $hash }
+    $script:Run = @{ Id = $script:RunSeq; Action = $Action; Process = $p; OutFile = $outFile; Started = Get-Date; Done = $false; ExitCode = $null; ConfigHash = $hash
+                     PlanHash = $(if ($def.Role -like 'setup-*') { Get-SetupPlanHash } else { $null }) }
     Write-Host "  > $($def.Label) started (log: $outFile)" -ForegroundColor Cyan
     return $null
 }
@@ -385,6 +410,7 @@ function Invoke-Request($Ctx) {
             try { $action = [string]((Read-Body $Ctx | ConvertFrom-Json -AsHashtable).action) } catch { $action = '' }
             if (-not $action -or -not $Actions.Contains($action)) { return Send-Json $Ctx 400 @{ error = "Unknown action '$action'." } }
             if ($Actions[$action].Role -eq 'drop') { return Send-Json $Ctx 400 @{ error = 'Send files with the drop folder dialog.' } }
+            if ($Actions[$action].Role -like 'setup-*') { return Send-Json $Ctx 400 @{ error = 'Use the setup page for this.' } }
             if (Test-Running) { return Send-Json $Ctx 409 @{ error = 'Another run is still in progress.' } }
             $refused = Start-Run $action
             if ($refused) { return Send-Json $Ctx 409 $refused }
@@ -395,6 +421,61 @@ function Invoke-Request($Ctx) {
             $script:Run.Process.Kill($true)
             Write-Host '  > Run stopped from the dashboard.' -ForegroundColor Yellow
             return Send-Json $Ctx 200 @{ stopped = $true }
+        }
+
+        # --- Setup from Joe's folders (owner only: the dashboard is the owner's tool) ---
+        'GET /api/setup/scan' {
+            # Reads a local folder tree; changes nothing.
+            $src = [string]$req.QueryString['path']
+            if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Container)) { return Send-Json $Ctx 400 @{ error = "Folder not found: $src" } }
+            $r = Read-ConfigOrNull
+            if (-not $r.Config) { return Send-Json $Ctx 409 @{ error = $r.Error } }
+            $locked = @(Get-OrDefault (Get-OrDefault $r.Config 'clientTemplate' @{}) 'lockedFolderNames' @())
+            $scan = Get-SagamoreSetupScan -Path $src -LockedNames $locked
+            $tops = @($scan.Folders | Where-Object Depth -eq 1 | ForEach-Object {
+                $sug = Get-SagamoreSetupSuggestion -Config $r.Config -FolderName $_.Name
+                @{ name = $_.Name; files = $_.Files; bytes = $_.Bytes; newest = $_.Newest
+                   suggest = $sug.Client; isNew = $sug.IsNew; close = @($sug.Close)
+                   locked = @($(if ($scan.Locked.ContainsKey($_.Name)) { $scan.Locked[$_.Name] } else { @() })) }
+            })
+            $subs = @($scan.Folders | Where-Object Depth -gt 1 | ForEach-Object { @{ rel = $_.Rel; depth = $_.Depth; files = $_.Files; bytes = $_.Bytes; newest = $_.Newest } })
+            return Send-Json $Ctx 200 @{ source = $scan.Root; truncated = $scan.Truncated; folders = $tops; subfolders = $subs }
+        }
+        'GET /api/setup/plan' {
+            $plan = $null
+            if (Test-Path $SetupPlanPath) { try { $plan = Get-Content $SetupPlanPath -Raw | ConvertFrom-Json -AsHashtable } catch { $plan = $null } }
+            return Send-Json $Ctx 200 @{ plan = $plan; copyReady = (Test-SetupCopyReady) }
+        }
+        'POST /api/setup/plan' {
+            if (Test-Running) { return Send-Json $Ctx 409 @{ error = 'A command is still running.'; errors = @() } }
+            try { $body = Read-Body $Ctx | ConvertFrom-Json -AsHashtable } catch { return Send-Json $Ctx 400 @{ error = 'Not valid JSON.'; errors = @() } }
+            $r = Read-ConfigOrNull
+            if (-not $r.Config) { return Send-Json $Ctx 409 @{ error = $r.Error; errors = @() } }
+            # Keep only the fields the copy script reads.
+            $clean = [ordered]@{
+                source = [string](Get-OrDefault $body 'source' '')
+                items  = @(@(Get-OrDefault $body 'items' @()) | ForEach-Object {
+                    [ordered]@{ folder = [string](Get-OrDefault $_ 'folder' ''); client = [string](Get-OrDefault $_ 'client' '')
+                                exclude = @(@(Get-OrDefault $_ 'exclude' @()) | ForEach-Object { [string]$_ }) } })
+            }
+            $errs = @(Test-SagamoreSetupPlan -Config $r.Config -Plan $clean)
+            if ($errs.Count) { return Send-Json $Ctx 400 @{ error = 'The setup was not saved.'; errors = $errs } }
+            [IO.File]::WriteAllText($SetupPlanPath, ($clean | ConvertTo-Json -Depth 6), $Utf8)
+            $script:SetupPreviewed = $null
+            return Send-Json $Ctx 200 @{ saved = $true; plan = $clean; copyReady = $false }
+        }
+        'POST /api/setup/preview' {
+            if (Test-Running) { return Send-Json $Ctx 409 @{ error = 'Another run is still in progress.' } }
+            if (-not (Test-Path $SetupPlanPath)) { return Send-Json $Ctx 409 @{ error = 'Save the setup first.' } }
+            $refused = Start-Run 'setupPreview' ([ordered]@{ PlanPath = $SetupPlanPath })
+            if ($refused) { return Send-Json $Ctx 409 $refused }
+            return Send-Json $Ctx 202 (Get-RunStatus 0)
+        }
+        'POST /api/setup/copy' {
+            if (Test-Running) { return Send-Json $Ctx 409 @{ error = 'Another run is still in progress.' } }
+            $refused = Start-Run 'setupCopy' ([ordered]@{ PlanPath = $SetupPlanPath })
+            if ($refused) { return Send-Json $Ctx 409 $refused }
+            return Send-Json $Ctx 202 (Get-RunStatus 0)
         }
 
         # --- OneDrive ---

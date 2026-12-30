@@ -294,36 +294,35 @@ would come from their own synced folder).
 7. Closing the window leaves the tray icon; double-click brings it back; tray > Exit removes the icon.
 8. After a restart (with the `-Startup` shortcut), the tray icon is there and the hotkey works without opening anything.
 
-## Setup from Joe's folders (command line for now)
+## Setup from Joe's folders
 
 Brings chosen local folders (e.g. `D:\Joe\Clients\Meridian Group`) into their clients' folders **through the
-synced library**: copied in, each copy checked against its original (size + SHA-256), then the originals moved to a
-dated archive folder next to the source. Nothing is deleted, and nothing signs in. The dashboard page for this
-(browse, tick, pick client and people) is **not built yet**. Until it is:
+synced library**: each file is copied in and checked against its original (size + SHA-256), then the originals are
+moved to a dated archive folder next to the source. Nothing is deleted, and nothing signs in.
 
-1. **In the dashboard:** add any new clients, and the people who can see them. For every subfolder Joe will bring
-   in that has an owner-only name (`clientTemplate.lockedFolderNames`, e.g. `2023/Invoices`), add it under that
-   client as a folder with Owner-only access. Save, then Preview + Apply (tick **Full install** for new clients).
-   Let OneDrive sync.
-2. **Write the plan**, e.g. `logs/setup-plan.json`:
-   ```json
-   { "source": "D:\\Joe\\Clients",
-     "items": [ { "folder": "Meridian Group", "client": "Meridian-Group", "exclude": ["Old stuff", "Admin/notes.txt"] },
-                { "folder": "Meridian old",   "client": "Meridian-Group" } ] }
-   ```
-   Two folders on the same client are merged. `exclude` paths are relative to that folder and stay where they are.
-3. **Preview** (copies and moves nothing; refuses if any folder is not synced or an owner-only subfolder is not
-   locked yet):
-   ```powershell
-   ./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json -WhatIf
-   ```
-4. **Copy**, after reading the preview:
-   ```powershell
-   ./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json
-   ```
-   Same-content files already there are skipped, so it is safe to rerun. A different file with the same name is kept
-   as `Name (2)`. Originals go to `D:\Joe\Clients\_Sagamore archive <date time>\...`. The log is
-   `logs/setup-history.csv`.
+In the dashboard, click **Set up from my folders** (header; the widget's **Dashboard** button opens the dashboard):
+1. **Where:** the folder whose subfolders are the client folders. Looking changes nothing.
+2. **Which folders, for which client:** tick the folders to include. Each one gets a client: a matching existing
+   client is suggested, otherwise **New client** with a SharePoint-safe name, plus a hint when an existing client has
+   a similar name. Two folders on one client are merged. **Choose subfolders** lets you untick any subfolder to leave
+   it out (it stays where it is). Owner-only names found anywhere inside (e.g. `2023/Invoices`) are flagged.
+3. **Who can see each client:** Owners always have Full Control. Every other person gets No access, Read, Add Only
+   or Edit per client. Existing clients start with their current people.
+4. **Save setup:** this writes the clients, people and owner-only subfolders into the config (a normal Save) and
+   stores the plan in `logs/setup-plan.json`. **Full install** is ticked automatically when there are new clients.
+
+Then, in the **Setup from my folders** card:
+1. Under **Apply changes**: Preview, then Apply. This creates the client folders, Teams channels and permissions,
+   and the owner-only subfolders, locked.
+2. Let OneDrive sync them (green ticks).
+3. **Preview copy** lists every file: copy / already there / renamed, plus what is left out. It moves nothing, and
+   refuses if a folder is not synced yet or an owner-only subfolder is not locked yet.
+4. **Copy and archive** unlocks only after a preview of this exact plan and config passes, and again after any change.
+   Same-content files already there are skipped (safe to rerun). A different file with the same name is kept as
+   `Name (2)`. Originals go to `<source>\_Sagamore archive <date time>\...`. The log is `logs/setup-history.csv`.
+
+From the command line, the same copy is `./scripts/Copy-SagamoreSetup.ps1 -PlanPath logs/setup-plan.json -WhatIf`
+(then without `-WhatIf`).
 
 ## Permission model
 

@@ -138,6 +138,7 @@ dialog.dlg::backdrop{background:#0008}
   <span id="drop-pill" class="pill link dirty hidden" title="Files waiting in the drop folder"></span>
   <div class="spacer"></div>
   <button class="btn" id="btn-open">Open config…</button>
+  <button class="btn hidden" id="btn-setup" title="Bring folders from this PC into Teams: pick folders, clients and who can see them">Set up from my folders</button>
   <button class="btn primary" id="btn-save" disabled>Save config</button>
   <button class="btn" id="btn-theme" title="Toggle light/dark">◐</button>
   <button class="btn hidden" id="btn-quit" title="Stop the dashboard on this computer (start it again from the desktop shortcut)">Stop dashboard</button>
@@ -214,6 +215,21 @@ dialog.dlg::backdrop{background:#0008}
         <button class="btn" id="btn-drop-open">Open drop folder</button>
       </div>
     </div>
+    <div class="card hidden" id="setup-card">
+      <h2>Setup from my folders</h2>
+      <div id="setup-summary" class="mini"></div>
+      <ol class="mini" style="margin:8px 0 0 18px;line-height:1.6">
+        <li>Under <b>Apply changes</b>: tick <b>Full install</b> (new clients need their Teams channel), then Preview and Apply.</li>
+        <li>Let OneDrive sync the new client folders (green ticks in File Explorer).</li>
+        <li><b>Preview copy</b> shows exactly what will be copied; nothing moves.</li>
+        <li><b>Copy and archive</b> copies, checks every copy, then moves the originals to a dated archive folder.</li>
+      </ol>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="btn-setup-edit">Change setup…</button>
+        <button class="btn" id="btn-setup-preview" disabled>Preview copy</button>
+        <button class="btn primary" id="btn-setup-copy" disabled>Copy and archive</button>
+      </div>
+    </div>
     <div class="card hidden" id="od-card">
       <h2>OneDrive <span class="spacer"></span><button class="btn" id="btn-od-refresh" style="padding:2px 8px">Check again</button></h2>
       <div id="od-checks"></div>
@@ -225,6 +241,11 @@ dialog.dlg::backdrop{background:#0008}
     </div>
   </div>
 </main>
+<dialog class="dlg" id="setup-dlg" style="width:min(860px,96vw)">
+  <div class="dlg-h"><h3 id="setup-title">Set up from my folders</h3><button class="x" id="setup-x" title="Close">×</button></div>
+  <div class="dlg-b" id="setup-body"></div>
+  <div class="dlg-f" id="setup-foot"></div>
+</dialog>
 <dialog class="dlg" id="drop-dlg">
   <div class="dlg-h"><h3 id="dlg-title">Send files to Teams</h3><button class="x" id="dlg-x" title="Close">×</button></div>
   <div class="dlg-b" id="dlg-body"></div>
@@ -322,7 +343,7 @@ function renderRunner(){
   const ready=!!(runStatus&&runStatus.applyReady&&runStatus.applyReady[runKind()]);
   const blocked=dirty||errs||running;
   $('btn-preview').disabled=blocked; $('btn-audit').disabled=blocked; $('btn-apply').disabled=blocked||!ready;
-  renderDropCard();
+  renderDropCard(); renderSetupCard();
   $('chk-full').disabled=running;
   $('btn-stop').classList.toggle('hidden',!running);
   $('run-hint').textContent= errs?'Fix the problems above first.'
@@ -353,6 +374,7 @@ async function pollRun(){
       if(runStatus&&runStatus.running&&!s.running){
         toast(s.label+(s.exitCode===0?' succeeded':' did not succeed — see the output'));
         if(s.action==='drop') refreshDrop(false);   // sent files have moved to _Sent; refresh the list
+        if(String(s.action).startsWith('setup')) refreshSetupCard();
       }
     }
     runStatus=s; renderRunner();
@@ -642,6 +664,7 @@ function dropSig(){return sendable().map(i=>i.name+'|'+i.size+'|'+i.modified).so
 
 function startDesktop(){
   $('drop-card').classList.remove('hidden'); $('od-card').classList.remove('hidden');
+  $('btn-setup').classList.remove('hidden'); refreshSetupCard();
   refreshOneDrive(); refreshDrop(true);
   setInterval(refreshOneDrive,60000);   // also what restarts OneDrive if it quits
   setInterval(()=>refreshDrop(true),15000);
@@ -797,6 +820,182 @@ async function doSend(){
   runFrom=0; shownRunId=null; runStatus=r.data; renderRunner(); pollRun();
   toast('Sending… progress is shown under "Apply changes".');
 }
+/* ---------- setup from my folders (owner) ----------
+   Step 1 scan a local folder, step 2 choose folders (include, client, subfolders), step 3 who can see each client.
+   Saving writes the clients and their access into the config (the normal Save), adds owner-only subfolders
+   (e.g. Invoices) so Apply creates and locks them first, and stores the setup plan on the server.
+   The copy itself (Copy-SagamoreSetup.ps1) only runs after a preview of the same plan and config has passed. */
+let su={source:'',scan:null,rows:{},access:{}}, suPlan=null, suReady=false;
+const LEVELS=['Read','Add Only','Edit'];
+function suDlg(){return $('setup-dlg');}
+function suClients(){return (cfg.clients||[]).map(c=>c.name);}
+function suTarget(r){return r.client==='__new__'?(r.newName||'').trim():r.client;}
+function suIncluded(){return Object.entries(su.rows).filter(([,r])=>r.include);}
+function staff(){return people().filter(p=>p.role!=='Owner');}
+
+async function refreshSetupCard(){
+  if(!LOCAL)return;
+  try{const r=await api('GET','/api/setup/plan'); if(r.ok){suPlan=r.data.plan; suReady=!!r.data.copyReady; renderSetupCard();}}catch(e){}
+}
+function renderSetupCard(){
+  if(!LOCAL||!$('setup-card'))return;
+  const card=$('setup-card'), sum=$('setup-summary'); card.classList.toggle('hidden',!suPlan);
+  if(!suPlan)return;
+  sum.replaceChildren(el('div',{text:'From '+suPlan.source}),
+    el('ul',{style:'margin:4px 0 0 18px'},(suPlan.items||[]).map(i=>el('li',{text:`${i.folder} → ${i.client}${(i.exclude||[]).length?` (leaving out ${i.exclude.length})`:''}`}))));
+  const busy=!!(runStatus&&runStatus.running);
+  $('btn-setup-preview').disabled=busy||dirty;
+  $('btn-setup-copy').disabled=busy||dirty||!suReady;
+  $('btn-setup-copy').title=suReady?'Preview passed for this plan and config':'Run Preview copy first (again after any change)';
+}
+async function suRun(path){
+  const r=await api('POST',path);
+  if(!r.ok){toast((r.data&&r.data.error)||('Not started ('+r.status+')'));return;}
+  runFrom=0; shownRunId=null; runStatus=r.data; renderRunner(); pollRun();
+}
+$('btn-setup').onclick=()=>suOpen();
+$('btn-setup-edit').onclick=()=>suOpen();
+$('btn-setup-preview').onclick=()=>suRun('/api/setup/preview');
+$('btn-setup-copy').onclick=()=>{
+  if(!confirm('Copy the included folders into Teams now?\n\nEach copy is checked against its original, then the originals are moved to a dated "_Sagamore archive" folder next to them. Nothing is deleted.'))return;
+  suRun('/api/setup/copy');
+};
+$('setup-x').onclick=()=>suDlg().close();
+
+async function suOpen(){
+  if(dirty){toast('Save (or reload) your config changes first.');return;}
+  if(suPlan&&!su.scan){su.source=suPlan.source; await suScan(true);}   // reopen with the saved choices
+  else suStep1();
+  if(!suDlg().open)suDlg().showModal();
+}
+function suStep1(err){
+  const b=$('setup-body'), f=$('setup-foot'); b.replaceChildren(); f.replaceChildren();
+  $('setup-title').textContent='Set up from my folders: 1. Where are they?';
+  const inp=el('input',{type:'text',id:'su-path',value:su.source,placeholder:'e.g. D:\\Joe\\Clients',style:'width:100%'});
+  b.append(el('p',{style:'margin-bottom:8px',text:'The folder whose subfolders are your client folders. Nothing is changed by looking.'}),
+    el('div',{class:'field'},el('label',{text:'Folder on this PC'}),inp));
+  if(err) b.append(el('div',{class:'note warn',text:err}));
+  f.append(el('button',{class:'btn',onclick:()=>suDlg().close()},'Cancel'),el('button',{class:'btn primary',onclick:()=>{su.source=inp.value.trim();su.scan=null;suScan(false);}},'Look at this folder →'));
+  setTimeout(()=>inp.focus(),0);
+}
+async function suScan(fromPlan){
+  const r=await api('GET','/api/setup/scan?path='+encodeURIComponent(su.source));
+  if(!r.ok){suStep1((r.data&&r.data.error)||'Could not read that folder.');return;}
+  su.scan=r.data; su.source=r.data.source; su.rows={};
+  const planned={}; if(fromPlan&&suPlan)(suPlan.items||[]).forEach(i=>planned[i.folder.toLowerCase()]=i);
+  su.scan.folders.forEach(fd=>{
+    const p=planned[fd.name.toLowerCase()];
+    const known=p&&suClients().some(c=>c.toLowerCase()===p.client.toLowerCase());
+    su.rows[fd.name]={include:!!p, client:p?(known?suClients().find(c=>c.toLowerCase()===p.client.toLowerCase()):'__new__'):(fd.isNew?'__new__':fd.suggest),
+      newName:p&&!known?p.client:fd.suggest, excluded:new Set(p?(p.exclude||[]):[]), open:false};
+  });
+  suStep2();
+}
+function suSubsOf(name){const pre=name.toLowerCase()+'/';return su.scan.subfolders.filter(s=>s.rel.toLowerCase().startsWith(pre)).map(s=>Object.assign({},s,{inner:s.rel.substring(name.length+1)}));}
+function suCovered(row,inner){return [...row.excluded].some(x=>inner.toLowerCase()===x.toLowerCase()||inner.toLowerCase().startsWith(x.toLowerCase()+'/'));}
+
+function suStep2(){
+  const b=$('setup-body'), f=$('setup-foot'); b.replaceChildren(); f.replaceChildren();
+  $('setup-title').textContent='Set up from my folders: 2. Which folders, for which client?';
+  b.append(el('p',{class:'mini',style:'margin-bottom:8px',text:`${su.source} · ${su.scan.folders.length} folders${su.scan.truncated?' (very large: only the first few thousand subfolders are listed)':''}. Two folders on the same client are merged.`}));
+  const list=el('div',{class:'files',style:'max-height:none'});
+  su.scan.folders.forEach(fd=>{
+    const r=su.rows[fd.name];
+    const sel=el('select',{disabled:!r.include,onchange:e=>{r.client=e.target.value;suStep2();}},
+      el('option',{value:'__new__',selected:r.client==='__new__',text:'New client…'}),
+      suClients().map(c=>el('option',{value:c,selected:r.client===c,text:c+((fd.close||[]).includes(c)?'  (similar name)':'')})));
+    const head=el('label',{style:'gap:10px;flex-wrap:wrap'},
+      el('input',{type:'checkbox',checked:r.include,onchange:e=>{r.include=e.target.checked;suStep2();}}),
+      el('span',{class:'nm',style:'min-width:180px;font-weight:600',text:'📁 '+fd.name}),
+      el('span',{class:'mini',text:`${fd.files} files · ${fmtSize(fd.bytes)}${fd.newest?' · last change '+fd.newest:''}`}),
+      el('span',{style:'margin-left:auto'},sel));
+    const rowBox=el('div',{style:'border-bottom:1px solid var(--border)'},head);
+    if(r.include){
+      const extra=el('div',{style:'padding:0 10px 8px 34px'});
+      if(r.client==='__new__') extra.append(el('div',{class:'field'},el('label',{text:'New client name (as it will appear in Teams)'}),
+        el('input',{type:'text',value:r.newName,onchange:e=>{r.newName=e.target.value;}})));
+      if((fd.close||[]).length&&r.client==='__new__') extra.append(el('div',{class:'note',text:`Similar existing client: ${fd.close.join(', ')}. Pick it above to merge this folder into it.`}));
+      if((fd.locked||[]).length) extra.append(el('div',{class:'mini',text:'🔒 Owner-only after setup: '+fd.locked.join(', ')}));
+      const subs=suSubsOf(fd.name);
+      if(subs.length){
+        extra.append(el('a',{href:'#',class:'mini',onclick:e=>{e.preventDefault();r.open=!r.open;suStep2();}},r.open?'Hide subfolders':`Choose subfolders (${subs.length}${r.excluded.size?`, ${r.excluded.size} left out`:''})`));
+        if(r.open) extra.append(el('div',{style:'margin-top:4px'},subs.map(sf=>{
+          const covered=suCovered(r,sf.inner), own=[...r.excluded].some(x=>x.toLowerCase()===sf.inner.toLowerCase());
+          return el('label',{class:covered&&!own?'off':'',style:`padding:2px 0 2px ${(sf.depth-2)*18}px;border:none`},
+            el('input',{type:'checkbox',checked:!covered,disabled:covered&&!own,onchange:e=>{
+              if(e.target.checked) r.excluded.delete([...r.excluded].find(x=>x.toLowerCase()===sf.inner.toLowerCase()));
+              else { [...r.excluded].filter(x=>x.toLowerCase().startsWith(sf.inner.toLowerCase()+'/')).forEach(x=>r.excluded.delete(x)); r.excluded.add(sf.inner); }
+              suStep2();}}),
+            el('span',{class:'nm',text:sf.inner.split('/').pop()}),el('span',{class:'mini',text:`${sf.files} files · ${fmtSize(sf.bytes)}${sf.newest?' · '+sf.newest:''}`}));
+        })));
+      }
+      rowBox.append(extra);
+    }
+    list.append(rowBox);
+  });
+  b.append(list);
+  const inc=suIncluded(), bad=inc.filter(([,r])=>!suTarget(r));
+  if(bad.length) b.append(el('div',{class:'note warn',text:'Give every new client a name.'}));
+  f.append(el('button',{class:'btn',onclick:()=>suStep1()},'← Folder'),
+    el('button',{class:'btn primary',disabled:!inc.length||!!bad.length,onclick:()=>suStep3()},'Who can see them →'));
+}
+
+function suGroups(){
+  const g={};
+  suIncluded().forEach(([name,r])=>{const c=suTarget(r);(g[c]=g[c]||{client:c,folders:[],files:0,bytes:0,locked:[]});
+    const fd=su.scan.folders.find(x=>x.name===name); g[c].folders.push(name); g[c].files+=fd.files; g[c].bytes+=fd.bytes;
+    (fd.locked||[]).forEach(l=>{const inner=l; if(!suCovered(r,inner)&&!g[c].locked.includes(l))g[c].locked.push(l);});});
+  return Object.values(g);
+}
+function suExisting(name){return (cfg.clients||[]).find(c=>c.name.toLowerCase()===name.toLowerCase());}
+function suStep3(err){
+  const b=$('setup-body'), f=$('setup-foot'); b.replaceChildren(); f.replaceChildren();
+  $('setup-title').textContent='Set up from my folders: 3. Who can see each client?';
+  b.append(el('p',{class:'mini',style:'margin-bottom:8px',text:'Owners always have Full Control. Everyone else sees a client only if you give them a level here. Each person also gets that client\'s private Teams channel.'}));
+  suGroups().forEach(g=>{
+    const ex=suExisting(g.client);
+    if(!su.access[g.client]){const a={};staff().forEach(p=>{const v=ex&&ex.access?Object.entries(ex.access).find(([k])=>k.toLowerCase()===p.upn.toLowerCase()):null;a[p.upn]=v?v[1]:'';});su.access[g.client]=a;}
+    const a=su.access[g.client];
+    b.append(el('div',{class:'card',style:'margin-bottom:10px;padding:10px'},
+      el('div',{style:'font-weight:600',text:`${g.client} ${ex?'(existing client)':'(new client)'}`}),
+      el('div',{class:'mini',text:`From: ${g.folders.join(' + ')} · about ${g.files} files, ${fmtSize(g.bytes)}`}),
+      g.locked.length?el('div',{class:'mini',text:'🔒 Will be created owner-only before copying: '+g.locked.join(', ')}):null,
+      el('div',{style:'margin-top:6px'},staff().length?staff().map(p=>el('div',{class:'acc-row',style:'display:flex;gap:8px;align-items:center;margin:3px 0'},
+        el('span',{class:'who',style:'flex:1',text:`${p.displayName||p.upn} (${p.role})`}),
+        el('select',{onchange:e=>{a[p.upn]=e.target.value;}},el('option',{value:'',selected:!a[p.upn],text:'No access'}),LEVELS.map(l=>el('option',{value:l,selected:a[p.upn]===l,text:l})))))
+        :el('div',{class:'mini',text:'No staff in the config yet: only Owners will see these.'}))));
+  });
+  if(err) b.append(el('ul',{class:'problems'},(Array.isArray(err)?err:[err]).map(e=>el('li',{text:e}))));
+  f.append(el('button',{class:'btn',onclick:()=>suStep2()},'← Folders'),el('button',{class:'btn primary',onclick:suSave},'Save setup'));
+}
+
+async function suSave(){
+  if(runStatus&&runStatus.running){toast('A command is running. Save when it finishes.');return;}
+  const groups=suGroups(), tmpl=cfg.clientTemplate||{}, tsubs=(tmpl.subfolders||[]).map(x=>x.path.toLowerCase());
+  const lockAccess=leaf=>{const t=(tmpl.subfolders||[]).find(x=>x.path.split('/').pop().toLowerCase()===leaf.toLowerCase()&&x.access);return t?JSON.parse(JSON.stringify(t.access)):{Owner:'Full Control'};};
+  let anyNew=false;
+  cfg.clients=cfg.clients||[];
+  groups.forEach(g=>{
+    let c=suExisting(g.client);
+    if(!c){c={name:g.client,access:{Owner:'Full Control'},folders:[]};cfg.clients.push(c);anyNew=true;}
+    c.access=c.access||{Owner:'Full Control'};
+    const upns=staff().map(p=>p.upn.toLowerCase());
+    Object.keys(c.access).forEach(k=>{if(upns.includes(k.toLowerCase()))delete c.access[k];});   // replaced by the picks below
+    Object.entries(su.access[g.client]||{}).forEach(([u,l])=>{if(l)c.access[u]=l;});
+    c.folders=c.folders||[];
+    g.locked.forEach(l=>{if(!tsubs.includes(l.toLowerCase())&&!c.folders.some(x=>x.path.toLowerCase()===l.toLowerCase()))c.folders.push({path:l,access:lockAccess(l.split('/').pop())});});
+  });
+  setDirty(true);
+  await $('btn-save').onclick();
+  if(dirty){suStep3('The config could not be saved: see the problems listed on the page, fix them, then save the setup again.');return;}
+  const plan={source:su.source,items:suIncluded().map(([name,r])=>({folder:name,client:suExisting(suTarget(r)).name,exclude:[...r.excluded]}))};
+  const r=await api('POST','/api/setup/plan',JSON.stringify(plan));
+  if(!r.ok){suStep3((r.data&&r.data.errors&&r.data.errors.length)?r.data.errors:(r.data&&r.data.error)||'Not saved.');return;}
+  suPlan=r.data.plan; suReady=false; suDlg().close(); renderSetupCard();
+  if(anyNew) $('chk-full').checked=true;
+  toast('Setup saved. Next: Preview, then Apply (Full install is ticked for the new clients).');
+}
+
 /* ---------- stopping, and noticing that the dashboard has stopped ----------
    The server (Start-SagamoreDashboard.ps1) stops when asked here, or by itself when no page has checked in
    for its -IdleMinutes. This page checks in once a minute even if nothing else is polling, so an open tab
