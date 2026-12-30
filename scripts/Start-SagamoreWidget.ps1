@@ -52,8 +52,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot '..' 'config' 'sagamore.config.json'),
-    [string]$LogDirectory = (Join-Path $PSScriptRoot '..' 'logs'),
+    # Both default to the repo's config/ and logs/ (worked out below, not here: see $here).
+    [string]$ConfigPath,
+    [string]$LogDirectory,
     [string]$LibraryMountPoint,
     [string]$HotKey = 'Ctrl+Alt+S',
     [switch]$Tray,
@@ -64,18 +65,29 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Sagamore Save is a Windows program.' }
 
+# This script's folder. $PSScriptRoot is empty when the script is not started as a file (e.g. pasted into the
+# console or run from an editor selection), which on Joe's PC made the default config path fail. Fall back to the
+# command path, then to a 'scripts' folder under the current folder (i.e. started from the repo folder).
+$here = if ($PSScriptRoot) { $PSScriptRoot }
+        elseif ($PSCommandPath) { Split-Path $PSCommandPath -Parent }
+        elseif (Test-Path (Join-Path (Get-Location).Path 'scripts' 'Start-SagamoreWidget.ps1')) { Join-Path (Get-Location).Path 'scripts' }
+        elseif (Test-Path (Join-Path (Get-Location).Path 'Start-SagamoreWidget.ps1')) { (Get-Location).Path }
+        else { throw 'Start Sagamore Save from its folder: cd to the sagamore-m365 folder, then run  pwsh -sta -File scripts\Start-SagamoreWidget.ps1' }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $here '..' 'config' 'sagamore.config.json' }
+if (-not $LogDirectory) { $LogDirectory = Join-Path $here '..' 'logs' }
+
 # WPF only works on a single-threaded-apartment thread. Start again with -STA if this one is not.
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
-    $again = @('-NoProfile', '-STA', '-File', $PSCommandPath) + @($PSBoundParameters.GetEnumerator() | ForEach-Object {
+    $again = @('-NoProfile', '-STA', '-File', (Join-Path $here 'Start-SagamoreWidget.ps1')) + @($PSBoundParameters.GetEnumerator() | ForEach-Object {
         if ($_.Value -is [switch]) { if ($_.Value) { "-$($_.Key)" } } else { "-$($_.Key)"; [string]$_.Value }
     })
     & (Get-Process -Id $PID).Path @again
     exit $LASTEXITCODE
 }
 
-Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Common.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Desktop.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot '..' 'src' 'Sagamore.Office.psm1') -Force
+Import-Module (Join-Path $here '..' 'src' 'Sagamore.Common.psm1') -Force
+Import-Module (Join-Path $here '..' 'src' 'Sagamore.Desktop.psm1') -Force
+Import-Module (Join-Path $here '..' 'src' 'Sagamore.Office.psm1') -Force
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $hk = ConvertTo-SagamoreHotKey -Text $HotKey    # throws a plain-English error for a bad -HotKey
@@ -319,7 +331,7 @@ $ui.Refresh.Add_Click({
 
 function Open-Dashboard {
     # Starts the dashboard hidden, or reopens the running one (Start-SagamoreDashboard.ps1 handles that itself).
-    Start-Process (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'Start-SagamoreDashboard.ps1')`"", '-Hidden') -WindowStyle Hidden
+    Start-Process (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $here 'Start-SagamoreDashboard.ps1')`"", '-Hidden') -WindowStyle Hidden
     Set-Status 'Opening the dashboard in your browser...' 'info'
 }
 $ui.OpenDashboard.Add_Click({ Open-Dashboard })
