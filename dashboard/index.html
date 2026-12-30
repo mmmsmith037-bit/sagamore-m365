@@ -140,7 +140,7 @@ dialog.dlg::backdrop{background:#0008}
   <button class="btn" id="btn-open">Open config…</button>
   <button class="btn primary" id="btn-save" disabled>Save config</button>
   <button class="btn" id="btn-theme" title="Toggle light/dark">◐</button>
-  <button class="btn hidden" id="btn-stop" title="Stop the dashboard on this computer (start it again from the desktop shortcut)">Stop dashboard</button>
+  <button class="btn hidden" id="btn-quit" title="Stop the dashboard on this computer (start it again from the desktop shortcut)">Stop dashboard</button>
   <input type="file" id="file-in" accept=".json,application/json" class="hidden">
 </header>
 
@@ -811,8 +811,8 @@ function showStopped(why){
       el('p',{class:'mini',text:'Start it again from the "Sagamore Dashboard" shortcut on the desktop. You can close this tab.'}))));
 }
 if(LOCAL){
-  $('btn-stop').classList.remove('hidden');
-  $('btn-stop').onclick=async()=>{
+  $('btn-quit').classList.remove('hidden');
+  $('btn-quit').onclick=async()=>{
     if(dirty&&!confirm('You have unsaved config changes. Stop anyway and lose them?'))return;
     if(!dirty&&!confirm('Stop the Sagamore dashboard?'))return;
     let r; try{r=await api('POST','/api/shutdown');}catch(e){showStopped('The dashboard had already stopped.');return;}
